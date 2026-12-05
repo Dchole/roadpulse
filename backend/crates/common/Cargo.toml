@@ -1,0 +1,9 @@
+[package]
+name = "rp-common"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+serde.workspace = true
+tracing-subscriber.workspace = true
+xxhash-rust.workspace = true

@@ -1,0 +1,159 @@
+# RoadPulse Ghana
+
+Crowdsourced, live road intelligence for Ghana. Drivers opt in to share trips; RoadPulse turns their GPS traces into:
+
+- **Live traffic** on every road section (~100 m pieces), coloured by how fast traffic moves compared with the clear-road speed
+- **Typical speed by hour and weekday** for each section
+- **How busy** each road is (trips per day / week / month)
+- **Road condition** from the phone's accelerometer (smooth / some bumps / very rough), and **why a road is slow**: traffic (fine when quiet) or the road itself (slow even when clear)
+- **Roads missing from the map**: paths several different drivers have used that aren't on any map
+
+No driver is ever shown on the map. Only the state of the roads.
+
+![Live map of Accra](docs/map-accra.png)
+
+| Road section details | Road not on the map |
+|---|---|
+| ![Section details](docs/section-details.png) | ![Discovered road](docs/discovered-road.png) |
+
+## Architecture
+
+```
+Driver app ──protobuf batches (gzip)──► ingest (Rust/Axum) ──► NATS JetStream (durable, 16 shards)
+                                                                      │
+                                Valhalla map matching ◄──── processor (Rust)
+                                                              │            │
+                                           Valkey (live state)    PostgreSQL + PostGIS + TimescaleDB
+                                                  │                         │
+                                       NATS live.sections            Martin (vector tiles)
+                                                  │                         │
+                                     api (Rust/Axum, REST + WebSocket) ◄────┤
+                                                  │                         │
+                                       Website (Svelte + MapLibre) ◄────────┘
+```
+
+| Component | Path | What it does |
+|---|---|---|
+| Wire format | `proto/telemetry.proto` | Delta-encoded integer fixes, batched: small on mobile data |
+| Importer | `backend/crates/importer` | Loads all drivable OSM roads in Ghana (160,000 km) as 1.65 M ~100 m sections in ~35 s |
+| Ingest | `backend/crates/ingest` | Validates uploads, verifies device token (stateless HMAC), writes to JetStream with de-duplication |
+| Processor | `backend/crates/processor` | Privacy trimming, map matching, per-section speeds, parking/pickup filtering, live state, off-road fragments, periodic stats |
+| API | `backend/crates/api` | Public endpoints for the website, live WebSocket, partner API |
+| Simulator | `backend/crates/simulator` | Fake drivers in 14 Ghanaian cities with rush hours, congestion hotspots, rough roads, passenger pickups and unmapped shortcuts |
+| Database | `db/migrations` | Schema, Timescale hypertable + hourly rollup, stats and discovery jobs, tile functions |
+| Website | `web/` | Live map, three colour modes, road details with speed-by-hour chart |
+
+### How the data is processed
+
+1. **Privacy.** The first and last 300 m of every trip are thrown away, so nobody can learn where a driver starts or ends (home, work). Device and trip IDs are stored only as salted one-way hashes. Contributor counts use HyperLogLog, so no list of devices is kept.
+2. **Map matching.** Valhalla snaps noisy GPS onto real roads. Points with no road within ~40 m are treated as off-road.
+3. **Speeds.** Per section and trip, space-mean speed (distance / time), using GPS Doppler speed where available. A stop of more than 90 s (waiting for a passenger, parked) is removed, because it isn't traffic. Short stops (lights, jams) are kept.
+4. **Live.** Each section's live speed averages every trip in the last 15 minutes (Valkey, atomic Lua script) and is pushed to websites over WebSocket.
+5. **Stats** (every minute, only for changed sections): trips 24 h/7 d/30 d, typical speed, clear-road speed (85th percentile), night speed, roughness, condition, and slow cause. There's also an hour-of-week profile over 8 weeks.
+6. **Discovered roads.** Off-road stretches of 150 m or more at vehicle speed become fragments. Fragments that overlap by 60% or more within 25 m are merged. Once 3 different devices have driven one, it is marked **confirmed**.
+
+Ghana is on GMT all year, so UTC hours are local hours.
+
+## Running it
+
+Requirements: Docker. For development, also Rust (stable) and Node 22.
+
+```bash
+# 1. Ghana road data (≈135 MB)
+mkdir -p data/valhalla
+curl -o data/ghana-latest.osm.pbf https://download.openstreetmap.fr/extracts/africa/ghana-latest.osm.pbf
+ln data/ghana-latest.osm.pbf data/valhalla/ghana-latest.osm.pbf
+# Valhalla needs this file; inside some networks it can't download it itself:
+curl -o data/valhalla/default_speeds.json https://raw.githubusercontent.com/OpenStreetMapSpeeds/schema/master/default_speeds.json
+
+# 2. Secrets
+cp .env.example .env   # then edit every value
+
+# 3. Start everything (first start builds Valhalla's routing graph, ~1 min)
+docker compose up -d db nats valkey valhalla
+docker compose run --rm importer        # load the road network
+docker compose up -d                    # ingest, processor, api, martin, web
+```
+
+Open http://localhost:8088.
+
+Re-run the importer whenever you want fresh OpenStreetMap roads. Stats for sections that still exist are kept.
+
+### Development (services run natively)
+
+```bash
+docker compose up -d db nats valkey valhalla martin
+cd backend
+cargo build --release
+./target/release/importer ../data/ghana-latest.osm.pbf
+MAX_FIX_AGE_HOURS=400 ./target/release/ingest &      # accept old timestamps for backfill
+./target/release/processor &
+PARTNER_API_KEYS=dev-key ./target/release/api &
+
+# Simulated drivers (DATABASE_URL lets it place unmapped shortcuts)
+export DATABASE_URL=postgres://roadpulse:roadpulse@localhost:5433/roadpulse
+./target/release/simulator backfill --drivers 150 --days 14   # history
+./target/release/simulator live --drivers 300                 # real-time
+
+cd ../web && npm install && npm run dev                       # http://localhost:5173
+cd ../backend && cargo test                                   # unit tests
+```
+
+### Configuration
+
+| Variable | Service | Default | Notes |
+|---|---|---|---|
+| `DEVICE_TOKEN_SECRET` | ingest | dev value | **Change in production.** Signs device tokens |
+| `HASH_SALT` | processor | dev value | **Change in production, never rotate.** Anonymises IDs |
+| `PARTNER_API_KEYS` | api | empty | Comma-separated keys for `/v1/partner/*` |
+| `MAX_FIX_AGE_HOURS` | ingest | 24 | Oldest accepted GPS fix |
+| `WORKERS` | processor | 16 | Concurrent trip workers |
+| `JOB_INTERVAL_SECS` | processor | 60 | Stats / discovery job interval |
+| `VITE_BASEMAP_STYLE` | web build | OpenFreeMap Positron | Any MapLibre style URL |
+
+## API
+
+### Driver app (ingest, port 8080)
+
+| Method | Path | Body |
+|---|---|---|
+| POST | `/v1/devices/register` | `{"device_id": "<random install id>"}` → `{"token": "..."}` |
+| POST | `/v1/telemetry` | `TelemetryBatch` protobuf, `Content-Encoding: gzip` optional, `Authorization: Bearer <token>` → `202` |
+
+The app should batch fixes (one every 2–3 s, upload every ~30 s), mark the last batch `trip_end`, and retry with the same `seq` on failure. Duplicates are dropped.
+
+### Public (api, port 8081; `/api` behind the web server)
+
+| Path | Returns |
+|---|---|
+| `GET /v1/stats` | National counters |
+| `GET /v1/sections/{id}` | Section info, stats, live speed, today's hourly profile, last 24 h |
+| `GET /v1/discovered/{id}` | A discovered road |
+| `GET /v1/live?bbox=w,s,e,n` | Live speeds in a viewport |
+| `WS /v1/live/ws` | Send `{"bbox":[w,s,e,n]}`, receive arrays of `{id, kmh, n, ts}` |
+
+Vector tiles (Martin, port 3000): `/sections/{z}/{x}/{y}`, `/discovered/{z}/{x}/{y}`.
+
+### Partner (header `X-API-Key`)
+
+| Path | Returns |
+|---|---|
+| `GET /v1/partner/roads?bbox=w,s,e,n&min_trips=1` | GeoJSON road sections with stats and live speed |
+| `GET /v1/partner/discovered?bbox=w,s,e,n` | GeoJSON roads missing from the map |
+
+## Capacity (measured here)
+
+On a 4-core machine running everything at once, the processor handled about 7,000 GPS fixes per second end to end. Valhalla map matching was the main cost. At one fix every 3 s that is roughly 20,000 drivers sharing at the same time. To scale: run more Valhalla instances, and split the 16 telemetry shards across several processors.
+
+## Not done yet
+
+- **Android driver app** (Kotlin): opt-in trip sharing, foreground location service, accelerometer roughness, offline buffering, protobuf upload
+- Partner key management (keys are an env var for now), usage metering, rate limiting on ingest
+- Self-hosted Ghana basemap (PMTiles) instead of OpenFreeMap
+- Admin/moderation tools for discovered roads, and export of confirmed roads to OpenStreetMap
+- Deployment: TLS, backups, monitoring
+
+## Data sources and licences
+
+Road network © OpenStreetMap contributors (ODbL). Basemap by OpenFreeMap / OpenMapTiles.
+If you publish data derived from OSM roads, ODbL share-alike applies to that derived database.

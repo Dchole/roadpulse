@@ -1,0 +1,20 @@
+[package]
+name = "processor"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+rp-common.workspace = true
+rp-proto.workspace = true
+anyhow.workspace = true
+async-nats.workspace = true
+chrono.workspace = true
+futures.workspace = true
+prost.workspace = true
+redis.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tracing.workspace = true

@@ -1,0 +1,19 @@
+listen_addresses: '0.0.0.0:3000'
+# Road data changes constantly, so tiles are not cached in Martin.
+cache_size_mb: 0
+postgres:
+  connection_string: 'postgres://roadpulse:roadpulse@db:5432/roadpulse'
+  auto_publish: false
+  functions:
+    sections:
+      schema: public
+      function: tiles_sections
+      minzoom: 5
+      maxzoom: 16
+      bounds: [-3.4, 4.5, 1.4, 11.3]
+    discovered:
+      schema: public
+      function: tiles_discovered
+      minzoom: 8
+      maxzoom: 16
+      bounds: [-3.4, 4.5, 1.4, 11.3]

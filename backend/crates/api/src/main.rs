@@ -1,0 +1,458 @@
+//! Public + partner API.
+//!
+//! Public (used by the website):
+//!   GET  /v1/stats                     national counters
+//!   GET  /v1/sections/{id}             one road section: stats, live speed, hourly profile
+//!   GET  /v1/discovered/{id}           one discovered road
+//!   GET  /v1/live?bbox=w,s,e,n         live speeds in a viewport
+//!   GET  /v1/live/ws                   websocket; send {"bbox":[w,s,e,n]}, receive live updates
+//!
+//! Partner (X-API-Key header):
+//!   GET  /v1/partner/roads?bbox=w,s,e,n&min_trips=1    GeoJSON road sections with stats + live
+//!   GET  /v1/partner/discovered?bbox=w,s,e,n          GeoJSON discovered roads
+
+use anyhow::Result;
+use axum::{
+    extract::{
+        ws::{Message as WsMessage, WebSocket, WebSocketUpgrade},
+        Path, Query, Request, State,
+    },
+    http::StatusCode,
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::get,
+    Json, Router,
+};
+use futures::{SinkExt, StreamExt};
+use redis::aio::ConnectionManager;
+use rp_common::{env_or, LiveUpdate, SUBJECT_LIVE};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sqlx::{PgPool, Row};
+use std::{collections::HashSet, sync::Arc};
+use tokio::sync::broadcast;
+use tower_http::{compression::CompressionLayer, cors::CorsLayer};
+use tracing::{info, warn};
+
+struct AppState {
+    pool: PgPool,
+    valkey: ConnectionManager,
+    live_tx: broadcast::Sender<Arc<Vec<LiveUpdate>>>,
+    partner_keys: HashSet<String>,
+}
+
+type St = State<Arc<AppState>>;
+
+struct ApiError(StatusCode, String);
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({ "error": self.1 }))).into_response()
+    }
+}
+
+impl<E: std::fmt::Display> From<E> for ApiError {
+    fn from(e: E) -> Self {
+        warn!(error = %e, "request failed");
+        ApiError(StatusCode::INTERNAL_SERVER_ERROR, "internal error".into())
+    }
+}
+
+type ApiResult<T> = Result<T, ApiError>;
+
+/// Round to one decimal for clean JSON (f32 -> f64 otherwise prints 15.300000190734863).
+fn r1(v: f32) -> f64 {
+    (v as f64 * 10.0).round() / 10.0
+}
+
+fn r1o(v: Option<f32>) -> Option<f64> {
+    v.map(r1)
+}
+
+fn parse_bbox(s: &str) -> ApiResult<[f64; 4]> {
+    let v: Vec<f64> = s.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+    if v.len() != 4 || v[0] >= v[2] || v[1] >= v[3] {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "bbox must be west,south,east,north".into()));
+    }
+    if (v[2] - v[0]) * (v[3] - v[1]) > 40.0 {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "bbox too large".into()));
+    }
+    Ok([v[0], v[1], v[2], v[3]])
+}
+
+#[derive(Serialize, Clone, Copy)]
+struct Live {
+    kmh: f64,
+    n: u32,
+    ts: i64,
+}
+
+fn parse_live(s: &str) -> Option<Live> {
+    let mut p = s.split(',');
+    Some(Live { kmh: p.next()?.parse().ok()?, n: p.next()?.parse().ok()?, ts: p.next()?.parse().ok()? })
+}
+
+async fn stats(State(st): St) -> ApiResult<Json<Value>> {
+    let row = sqlx::query(
+        "SELECT
+            (SELECT count(*) FROM section_stats WHERE trips_30d > 0)                         AS sections_30d,
+            (SELECT coalesce(sum(r.length_m), 0) / 1000 FROM section_stats s JOIN road_sections r ON r.id = s.section_id
+              WHERE s.trips_30d > 0)                                                          AS km_covered_30d,
+            (SELECT coalesce(sum(length_m), 0) / 1000 FROM road_sections)                     AS km_network,
+            (SELECT count(*) FROM discovered_roads WHERE status = 'confirmed')                AS discovered_confirmed,
+            (SELECT count(*) FROM discovered_roads WHERE status = 'candidate')                AS discovered_candidate,
+            (SELECT coalesce(sum(length_m), 0) / 1000 FROM discovered_roads WHERE status = 'confirmed') AS discovered_km,
+            (SELECT trips FROM daily_activity WHERE day = current_date)                       AS trips_today,
+            (SELECT km_driven FROM daily_activity WHERE day = current_date)                   AS km_today,
+            (SELECT devices FROM daily_activity WHERE day = current_date)                     AS contributors_today",
+    )
+    .fetch_one(&st.pool)
+    .await?;
+    let mut con = st.valkey.clone();
+    let live_sections: i64 = redis::cmd("HLEN").arg("live:cur").query_async(&mut con).await.unwrap_or(0);
+    Ok(Json(json!({
+        "sections_with_data_30d": row.get::<i64, _>("sections_30d"),
+        "km_covered_30d": row.get::<f64, _>("km_covered_30d").round(),
+        "km_road_network": row.get::<f64, _>("km_network").round(),
+        "discovered_roads": {
+            "confirmed": row.get::<i64, _>("discovered_confirmed"),
+            "candidates": row.get::<i64, _>("discovered_candidate"),
+            "confirmed_km": (row.get::<f64, _>("discovered_km") * 10.0).round() / 10.0,
+        },
+        "today": {
+            "trips": row.get::<Option<i32>, _>("trips_today").unwrap_or(0),
+            "km_driven": row.get::<Option<f32>, _>("km_today").unwrap_or(0.0).round(),
+            "contributors": row.get::<Option<i32>, _>("contributors_today").unwrap_or(0),
+        },
+        "live_sections": live_sections,
+    })))
+}
+
+async fn section(State(st): St, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
+    let Some(r) = sqlx::query(
+        "SELECT r.id, r.way_id, r.highway, r.name, r.surface, r.oneway, r.length_m, r.expected_kmh,
+                ST_AsGeoJSON(r.geom)::json AS geometry,
+                s.trips_24h, s.trips_7d, s.trips_30d, s.typical_kmh, s.freeflow_kmh, s.offpeak_kmh,
+                s.roughness, s.condition, s.slow_cause, s.last_seen
+         FROM road_sections r LEFT JOIN section_stats s ON s.section_id = r.id
+         WHERE r.id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&st.pool)
+    .await?
+    else {
+        return Err(ApiError(StatusCode::NOT_FOUND, "section not found".into()));
+    };
+
+    // Speed profile through the day, for today's weekday.
+    let profile: Vec<Value> = sqlx::query(
+        "SELECT hour, avg_kmh, trips FROM section_profile
+         WHERE section_id = $1 AND dow = extract(dow FROM now() AT TIME ZONE 'UTC') ORDER BY hour",
+    )
+    .bind(id)
+    .fetch_all(&st.pool)
+    .await?
+    .iter()
+    .map(|p| json!({ "hour": p.get::<i16, _>("hour"), "avg_kmh": r1(p.get::<f32, _>("avg_kmh")), "trips": p.get::<i32, _>("trips") }))
+    .collect();
+
+    // Last 24 hours, hour by hour.
+    let recent: Vec<Value> = sqlx::query(
+        "SELECT bucket, avg_kmh, trips FROM section_hourly
+         WHERE section_id = $1 AND bucket > now() - INTERVAL '24 hours' ORDER BY bucket",
+    )
+    .bind(id)
+    .fetch_all(&st.pool)
+    .await?
+    .iter()
+    .map(|p| {
+        json!({
+            "hour": p.get::<chrono::DateTime<chrono::Utc>, _>("bucket").to_rfc3339(),
+            "avg_kmh": r1(p.get::<f32, _>("avg_kmh")),
+            "trips": p.get::<i32, _>("trips"),
+        })
+    })
+    .collect();
+
+    let mut con = st.valkey.clone();
+    let live: Option<String> = redis::cmd("HGET").arg("live:cur").arg(id).query_async(&mut con).await.unwrap_or(None);
+
+    Ok(Json(json!({
+        "id": r.get::<i64, _>("id"),
+        "osm_way_id": r.get::<i64, _>("way_id"),
+        "name": r.get::<Option<String>, _>("name"),
+        "highway": r.get::<String, _>("highway"),
+        "surface": r.get::<Option<String>, _>("surface"),
+        "oneway": r.get::<bool, _>("oneway"),
+        "length_m": r.get::<f32, _>("length_m").round(),
+        "expected_kmh": r.get::<f32, _>("expected_kmh"),
+        "geometry": r.get::<Value, _>("geometry"),
+        "stats": {
+            "trips_24h": r.get::<Option<i32>, _>("trips_24h").unwrap_or(0),
+            "trips_7d": r.get::<Option<i32>, _>("trips_7d").unwrap_or(0),
+            "trips_30d": r.get::<Option<i32>, _>("trips_30d").unwrap_or(0),
+            "typical_kmh": r1o(r.get::<Option<f32>, _>("typical_kmh")),
+            "freeflow_kmh": r1o(r.get::<Option<f32>, _>("freeflow_kmh")),
+            "offpeak_kmh": r1o(r.get::<Option<f32>, _>("offpeak_kmh")),
+            "roughness": r1o(r.get::<Option<f32>, _>("roughness")),
+            "condition": r.get::<Option<String>, _>("condition").unwrap_or_else(|| "unknown".into()),
+            "slow_cause": r.get::<Option<String>, _>("slow_cause"),
+            "last_seen": r.get::<Option<chrono::DateTime<chrono::Utc>>, _>("last_seen").map(|t| t.to_rfc3339()),
+        },
+        "live": live.as_deref().and_then(parse_live),
+        "profile_today": profile,
+        "last_24h": recent,
+    })))
+}
+
+async fn discovered(State(st): St, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
+    let Some(r) = sqlx::query(
+        "SELECT id, status, contributors, trips, avg_kmh, roughness, length_m, first_seen, last_seen,
+                ST_AsGeoJSON(geom)::json AS geometry
+         FROM discovered_roads WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&st.pool)
+    .await?
+    else {
+        return Err(ApiError(StatusCode::NOT_FOUND, "not found".into()));
+    };
+    Ok(Json(json!({
+        "id": r.get::<i64, _>("id"),
+        "status": r.get::<String, _>("status"),
+        "contributors": r.get::<i32, _>("contributors"),
+        "trips": r.get::<i32, _>("trips"),
+        "avg_kmh": r1o(r.get::<Option<f32>, _>("avg_kmh")),
+        "roughness": r1o(r.get::<Option<f32>, _>("roughness")),
+        "length_m": r.get::<f32, _>("length_m").round(),
+        "first_seen": r.get::<chrono::DateTime<chrono::Utc>, _>("first_seen").to_rfc3339(),
+        "last_seen": r.get::<chrono::DateTime<chrono::Utc>, _>("last_seen").to_rfc3339(),
+        "geometry": r.get::<Value, _>("geometry"),
+    })))
+}
+
+/// Live speeds for every section in a viewport: GEOSEARCH on midpoints + one HMGET.
+async fn live_in_bbox(st: &AppState, b: [f64; 4]) -> ApiResult<Vec<(i64, Live)>> {
+    let mut con = st.valkey.clone();
+    let (cx, cy) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+    let w_km = rp_common::geo::haversine(cy, b[0], cy, b[2]) / 1000.0;
+    let h_km = rp_common::geo::haversine(b[1], cx, b[3], cx) / 1000.0;
+    let ids: Vec<String> = redis::cmd("GEOSEARCH")
+        .arg("live:geo").arg("FROMLONLAT").arg(cx).arg(cy)
+        .arg("BYBOX").arg(w_km.max(0.1)).arg(h_km.max(0.1)).arg("km")
+        .arg("COUNT").arg(50_000)
+        .query_async(&mut con)
+        .await?;
+    if ids.is_empty() {
+        return Ok(vec![]);
+    }
+    let vals: Vec<Option<String>> = redis::cmd("HMGET").arg("live:cur").arg(&ids).query_async(&mut con).await?;
+    Ok(ids
+        .iter()
+        .zip(vals)
+        .filter_map(|(id, v)| Some((id.parse().ok()?, parse_live(v.as_deref()?)?)))
+        .collect())
+}
+
+#[derive(Deserialize)]
+struct BboxQuery {
+    bbox: String,
+    min_trips: Option<i32>,
+}
+
+async fn live(State(st): St, Query(q): Query<BboxQuery>) -> ApiResult<Json<Value>> {
+    let b = parse_bbox(&q.bbox)?;
+    let items: Vec<Value> = live_in_bbox(&st, b)
+        .await?
+        .into_iter()
+        .map(|(id, l)| json!({ "id": id, "kmh": l.kmh, "n": l.n, "ts": l.ts }))
+        .collect();
+    Ok(Json(json!({ "sections": items })))
+}
+
+async fn live_ws(State(st): St, ws: WebSocketUpgrade) -> impl IntoResponse {
+    ws.on_upgrade(move |socket| live_socket(st, socket))
+}
+
+#[derive(Deserialize)]
+struct WsSub {
+    bbox: [f64; 4],
+}
+
+async fn live_socket(st: Arc<AppState>, socket: WebSocket) {
+    let (mut tx, mut rx) = socket.split();
+    let mut updates = st.live_tx.subscribe();
+    let mut bbox: Option<[f64; 4]> = None;
+    loop {
+        tokio::select! {
+            msg = rx.next() => {
+                match msg {
+                    Some(Ok(WsMessage::Text(t))) => {
+                        if let Ok(sub) = serde_json::from_str::<WsSub>(&t) {
+                            bbox = Some(sub.bbox);
+                        }
+                    }
+                    Some(Ok(WsMessage::Close(_))) | None | Some(Err(_)) => break,
+                    _ => {}
+                }
+            }
+            up = updates.recv() => {
+                let batch = match up {
+                    Ok(b) => b,
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => break,
+                };
+                let Some(b) = bbox else { continue };
+                let inside: Vec<Value> = batch.iter()
+                    .filter(|u| (u.lon as f64) >= b[0] && (u.lon as f64) <= b[2] && (u.lat as f64) >= b[1] && (u.lat as f64) <= b[3])
+                    .map(|u| json!({ "id": u.id, "kmh": r1(u.kmh), "n": u.n, "ts": u.ts }))
+                    .collect();
+                if !inside.is_empty() && tx.send(WsMessage::Text(Value::Array(inside).to_string().into())).await.is_err() {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+async fn require_partner_key(State(st): St, req: Request, next: Next) -> Response {
+    let ok = req
+        .headers()
+        .get("x-api-key")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|k| st.partner_keys.contains(k));
+    if !ok {
+        return ApiError(StatusCode::UNAUTHORIZED, "missing or invalid X-API-Key".into()).into_response();
+    }
+    next.run(req).await
+}
+
+async fn partner_roads(State(st): St, Query(q): Query<BboxQuery>) -> ApiResult<Json<Value>> {
+    let b = parse_bbox(&q.bbox)?;
+    let rows = sqlx::query(
+        "SELECT r.id, r.name, r.highway, r.length_m, r.expected_kmh, ST_AsGeoJSON(r.geom, 6)::json AS geometry,
+                s.trips_7d, s.trips_30d, s.typical_kmh, s.freeflow_kmh, s.condition, s.slow_cause, s.roughness, s.last_seen
+         FROM road_sections r JOIN section_stats s ON s.section_id = r.id
+         WHERE r.geom && ST_MakeEnvelope($1, $2, $3, $4, 4326) AND s.trips_30d >= $5
+         LIMIT 100000",
+    )
+    .bind(b[0]).bind(b[1]).bind(b[2]).bind(b[3])
+    .bind(q.min_trips.unwrap_or(1))
+    .fetch_all(&st.pool)
+    .await?;
+    let live: std::collections::HashMap<i64, Live> = live_in_bbox(&st, b).await?.into_iter().collect();
+    let features: Vec<Value> = rows
+        .iter()
+        .map(|r| {
+            let id: i64 = r.get("id");
+            json!({
+                "type": "Feature",
+                "id": id,
+                "geometry": r.get::<Value, _>("geometry"),
+                "properties": {
+                    "name": r.get::<Option<String>, _>("name"),
+                    "highway": r.get::<String, _>("highway"),
+                    "length_m": r.get::<f32, _>("length_m").round(),
+                    "expected_kmh": r.get::<f32, _>("expected_kmh"),
+                    "trips_7d": r.get::<i32, _>("trips_7d"),
+                    "trips_30d": r.get::<i32, _>("trips_30d"),
+                    "typical_kmh": r1o(r.get::<Option<f32>, _>("typical_kmh")),
+                    "freeflow_kmh": r1o(r.get::<Option<f32>, _>("freeflow_kmh")),
+                    "condition": r.get::<String, _>("condition"),
+                    "slow_cause": r.get::<Option<String>, _>("slow_cause"),
+                    "roughness": r1o(r.get::<Option<f32>, _>("roughness")),
+                    "last_seen": r.get::<Option<chrono::DateTime<chrono::Utc>>, _>("last_seen").map(|t| t.to_rfc3339()),
+                    "live": live.get(&id),
+                }
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "type": "FeatureCollection", "features": features })))
+}
+
+async fn partner_discovered(State(st): St, Query(q): Query<BboxQuery>) -> ApiResult<Json<Value>> {
+    let b = parse_bbox(&q.bbox)?;
+    let rows = sqlx::query(
+        "SELECT id, status, contributors, trips, avg_kmh, roughness, length_m, first_seen, last_seen,
+                ST_AsGeoJSON(geom, 6)::json AS geometry
+         FROM discovered_roads WHERE geom && ST_MakeEnvelope($1, $2, $3, $4, 4326) LIMIT 50000",
+    )
+    .bind(b[0]).bind(b[1]).bind(b[2]).bind(b[3])
+    .fetch_all(&st.pool)
+    .await?;
+    let features: Vec<Value> = rows
+        .iter()
+        .map(|r| {
+            json!({
+                "type": "Feature",
+                "id": r.get::<i64, _>("id"),
+                "geometry": r.get::<Value, _>("geometry"),
+                "properties": {
+                    "status": r.get::<String, _>("status"),
+                    "contributors": r.get::<i32, _>("contributors"),
+                    "trips": r.get::<i32, _>("trips"),
+                    "avg_kmh": r1o(r.get::<Option<f32>, _>("avg_kmh")),
+                    "roughness": r1o(r.get::<Option<f32>, _>("roughness")),
+                    "length_m": r.get::<f32, _>("length_m").round(),
+                    "first_seen": r.get::<chrono::DateTime<chrono::Utc>, _>("first_seen").to_rfc3339(),
+                    "last_seen": r.get::<chrono::DateTime<chrono::Utc>, _>("last_seen").to_rfc3339(),
+                }
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "type": "FeatureCollection", "features": features })))
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    rp_common::init_tracing();
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(32)
+        .connect(&env_or("DATABASE_URL", "postgres://roadpulse:roadpulse@localhost:5433/roadpulse"))
+        .await?;
+    let valkey = ConnectionManager::new(redis::Client::open(env_or("VALKEY_URL", "redis://localhost:6379"))?).await?;
+    let nc = async_nats::ConnectOptions::new()
+        .retry_on_initial_connect()
+        .connect(env_or("NATS_URL", "nats://localhost:4222"))
+        .await?;
+    let partner_keys: HashSet<String> = env_or("PARTNER_API_KEYS", "")
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    // One NATS subscription fans out to every websocket.
+    let (live_tx, _) = broadcast::channel::<Arc<Vec<LiveUpdate>>>(1024);
+    let fan = live_tx.clone();
+    let mut sub = nc.subscribe(SUBJECT_LIVE).await?;
+    tokio::spawn(async move {
+        while let Some(m) = sub.next().await {
+            if let Ok(v) = serde_json::from_slice::<Vec<LiveUpdate>>(&m.payload) {
+                let _ = fan.send(Arc::new(v));
+            }
+        }
+    });
+
+    let state = Arc::new(AppState { pool, valkey, live_tx, partner_keys });
+    let partner = Router::new()
+        .route("/roads", get(partner_roads))
+        .route("/discovered", get(partner_discovered))
+        .layer(middleware::from_fn_with_state(state.clone(), require_partner_key));
+    let app = Router::new()
+        .route("/health", get(|| async { "ok" }))
+        .route("/v1/stats", get(stats))
+        .route("/v1/sections/{id}", get(section))
+        .route("/v1/discovered/{id}", get(discovered))
+        .route("/v1/live", get(live))
+        .route("/v1/live/ws", get(live_ws))
+        .nest("/v1/partner", partner)
+        .layer(CompressionLayer::new())
+        .layer(CorsLayer::permissive())
+        .with_state(state);
+
+    let bind = env_or("BIND", "0.0.0.0:8081");
+    let listener = tokio::net::TcpListener::bind(&bind).await?;
+    info!(%bind, "api listening");
+    axum::serve(listener, app).await?;
+    Ok(())
+}

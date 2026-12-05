@@ -1,0 +1,46 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+license = "Proprietary"
+
+[workspace.dependencies]
+rp-proto = { path = "crates/proto" }
+rp-common = { path = "crates/common" }
+anyhow = "1"
+async-nats = "0.42"
+axum = { version = "0.8", features = ["ws", "macros"] }
+bytes = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+flate2 = "1"
+futures = "0.3"
+hmac = "0.12"
+sha2 = "0.10"
+hex = "0.4"
+prost = "0.14"
+prost-build = "0.14"
+protox = "0.9"
+rand = "0.9"
+rand_distr = "0.5"
+redis = { version = "0.32", features = ["tokio-comp", "connection-manager", "script"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip"] }
+rstar = "0.12"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "macros", "chrono"] }
+tokio = { version = "1", features = ["full"] }
+tower-http = { version = "0.6", features = ["cors", "compression-gzip", "trace", "limit"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+osmpbf = "0.3"
+uuid = { version = "1", features = ["v4"] }
+polyline = "0.11"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+opt-level = 3

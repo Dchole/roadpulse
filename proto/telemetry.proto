@@ -1,0 +1,39 @@
+// Wire format between the driver app and the ingest API.
+// Designed to be small on mobile data: integer fields, coordinate deltas, batched fixes.
+// Clients POST a TelemetryBatch (optionally gzip-compressed) to /v1/telemetry.
+syntax = "proto3";
+
+package roadpulse.v1;
+
+message TelemetryBatch {
+  // Random id generated once per app install. Never linked to a name or phone number.
+  string device_id = 1;
+  // Random id generated each time the driver starts sharing a trip.
+  string trip_id = 2;
+  // Batch number within the trip, starting at 0. Used to drop duplicate uploads.
+  uint32 seq = 3;
+  // True on the final batch, when the driver stops sharing.
+  bool trip_end = 4;
+  // Unix time in milliseconds of the first fix in this batch.
+  int64 base_time_ms = 5;
+  repeated Fix fixes = 6;
+  string app_version = 7;
+}
+
+message Fix {
+  // Milliseconds after base_time_ms.
+  uint32 dt_ms = 1;
+  // Latitude/longitude in 1e-7 degrees. The first fix is absolute,
+  // every following fix is the difference from the previous one (small varints).
+  sint32 lat_e7 = 2;
+  sint32 lon_e7 = 3;
+  // GPS (Doppler) speed in cm/s. 0 = unknown.
+  uint32 speed_cms = 4;
+  // Heading in degrees 0-359.
+  uint32 heading_deg = 5;
+  // Horizontal accuracy in decimetres.
+  uint32 accuracy_dm = 6;
+  // RMS of vertical acceleration (gravity removed) since the previous fix, in mm/s^2.
+  // Measures how rough the road is. 0 = not available.
+  uint32 rough_mms2 = 7;
+}
