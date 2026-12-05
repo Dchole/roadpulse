@@ -32,7 +32,9 @@ pub struct RouteSec {
     pub any_kmh: Option<f64>,
     /// clear-road speed: learned when there are enough trips, else the road class
     pub ref_kmh: f64,
-    pub geometry: Option<Value>,
+    /// where the section starts and ends along the route, 0..1 (fraction of the route's length in degrees)
+    pub a: f64,
+    pub b: f64,
 }
 
 impl RouteSec {
@@ -41,14 +43,14 @@ impl RouteSec {
     }
 }
 
-/// Sections a route runs along (most of the section within 12 m of the route), in route order.
+/// Sections a route runs along (most of the section within 12 m of the route and running the
+/// same way), in route order.
 pub async fn route_sections(
     pool: &PgPool,
     coords: &[[f64; 2]],
     days: i32,
     vehicle: i16,
     hour: i32,
-    with_geometry: bool,
 ) -> Result<Vec<RouteSec>, sqlx::Error> {
     let geojson = json!({ "type": "LineString", "coordinates": coords }).to_string();
     let rows = sqlx::query(
@@ -71,9 +73,10 @@ pub async fn route_sections(
             GROUP BY s.id
          ),
          secs AS (
-            SELECT cand.id, cand.way_id, cand.length_m, cand.expected_kmh, cand.geom,
-                   ST_LineLocatePoint(r.g, ST_LineInterpolatePoint(cand.geom, 0.5)) AS pos
-            FROM cand, r WHERE cand.hits >= 2
+            SELECT id, way_id, length_m, expected_kmh,
+                   ST_X(ST_StartPoint(geom)) AS x0, ST_Y(ST_StartPoint(geom)) AS y0,
+                   ST_X(ST_EndPoint(geom)) AS x1, ST_Y(ST_EndPoint(geom)) AS y1
+            FROM cand WHERE hits >= 2
          ),
          obs AS (
             SELECT o.section_id, o.speed_kmh, extract(hour FROM o.time)::int AS h
@@ -86,40 +89,182 @@ pub async fn route_sections(
                    avg(speed_kmh)::float8 AS any_kmh
             FROM obs GROUP BY section_id
          )
-         SELECT secs.id, secs.way_id, secs.length_m, secs.expected_kmh, secs.pos, agg.hour_kmh, agg.any_kmh,
-                coalesce(CASE WHEN t.trips_30d >= 5 THEN t.freeflow_kmh END, secs.expected_kmh)::float8 AS ref_kmh,
-                CASE WHEN $5 THEN ST_AsGeoJSON(secs.geom, 6)::json END AS geometry
+         SELECT secs.*, agg.hour_kmh, agg.any_kmh,
+                coalesce(CASE WHEN t.trips_30d >= 5 THEN t.freeflow_kmh END, secs.expected_kmh)::float8 AS ref_kmh
          FROM secs
          LEFT JOIN agg ON agg.section_id = secs.id
-         LEFT JOIN section_stats t ON t.section_id = secs.id
-         ORDER BY secs.pos",
+         LEFT JOIN section_stats t ON t.section_id = secs.id",
     )
     .bind(&geojson)
     .bind(days)
     .bind(vehicle)
     .bind(hour)
-    .bind(with_geometry)
     .fetch_all(pool)
     .await?;
-    Ok(rows
+    // Where each section's ends fall along the route. It must run along the route: a short side
+    // street crossing it fits inside the corridor too, but its ends land at almost the same place.
+    let geom = RouteGeom::new(coords);
+    let route_m = line_length_m(coords);
+    let mut out: Vec<RouteSec> = rows
         .iter()
-        .map(|r| RouteSec {
-            id: r.get("id"),
-            way_id: r.get("way_id"),
-            length_m: r.get::<f32, _>("length_m") as f64,
-            expected_kmh: r.get::<f32, _>("expected_kmh") as f64,
-            pos: r.get("pos"),
-            hour_kmh: r.get("hour_kmh"),
-            any_kmh: r.get("any_kmh"),
-            ref_kmh: r.get::<f64, _>("ref_kmh").max(5.0),
-            geometry: r.get("geometry"),
+        .filter_map(|r| {
+            let length_m = r.get::<f32, _>("length_m") as f64;
+            let p0 = geom.locate([r.get("x0"), r.get("y0")]);
+            let p1 = geom.locate([r.get("x1"), r.get("y1")]);
+            if (p1 - p0).abs() * route_m < 0.5 * length_m {
+                return None;
+            }
+            Some(RouteSec {
+                id: r.get("id"),
+                way_id: r.get("way_id"),
+                length_m,
+                expected_kmh: r.get::<f32, _>("expected_kmh") as f64,
+                pos: (p0 + p1) / 2.0,
+                hour_kmh: r.get("hour_kmh"),
+                any_kmh: r.get("any_kmh"),
+                ref_kmh: r.get::<f64, _>("ref_kmh").max(5.0),
+                a: p0.min(p1),
+                b: p0.max(p1),
+            })
         })
-        .collect())
+        .collect();
+    out.sort_by(|x, y| x.pos.total_cmp(&y.pos));
+    Ok(out)
 }
 
 pub fn line_length_m(coords: &[[f64; 2]]) -> f64 {
     let pts: Vec<(f64, f64)> = coords.iter().map(|c| (c[0], c[1])).collect();
     rp_common::geo::line_length(&pts)
+}
+
+/// A route's shape for fast lookups: where a point falls along it (as a fraction of its length,
+/// planar in degrees) and the piece between two fractions. Segments are indexed in a grid of
+/// ~110 m cells, so both are cheap even on a 300 km route.
+pub struct RouteGeom<'a> {
+    coords: &'a [[f64; 2]],
+    cum: Vec<f64>,
+    grid: HashMap<(i32, i32), Vec<usize>>,
+}
+
+const CELL: f64 = 0.001;
+
+fn cell(p: [f64; 2]) -> (i32, i32) {
+    ((p[0] / CELL).floor() as i32, (p[1] / CELL).floor() as i32)
+}
+
+impl<'a> RouteGeom<'a> {
+    pub fn new(coords: &'a [[f64; 2]]) -> Self {
+        let mut cum = Vec::with_capacity(coords.len());
+        let mut grid: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
+        let mut d = 0.0;
+        for (i, c) in coords.iter().enumerate() {
+            if i > 0 {
+                let p = coords[i - 1];
+                d += ((c[0] - p[0]).powi(2) + (c[1] - p[1]).powi(2)).sqrt();
+                // segment i-1 .. i, in every cell its bounding box touches
+                let (a, b) = (cell(p), cell(*c));
+                for x in a.0.min(b.0)..=a.0.max(b.0) {
+                    for y in a.1.min(b.1)..=a.1.max(b.1) {
+                        grid.entry((x, y)).or_default().push(i - 1);
+                    }
+                }
+            }
+            cum.push(d);
+        }
+        Self { coords, cum, grid }
+    }
+
+    fn total(&self) -> f64 {
+        *self.cum.last().unwrap_or(&0.0)
+    }
+
+    /// Closest point on segment i to p: (squared distance, distance along the route).
+    fn project(&self, i: usize, p: [f64; 2]) -> (f64, f64) {
+        let (a, b) = (self.coords[i], self.coords[i + 1]);
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let l2 = dx * dx + dy * dy;
+        let t = if l2 > 0.0 {
+            (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let (qx, qy) = (a[0] + dx * t, a[1] + dy * t);
+        (
+            (p[0] - qx).powi(2) + (p[1] - qy).powi(2),
+            self.cum[i] + t * l2.sqrt(),
+        )
+    }
+
+    /// Fraction of the route's length at the point closest to p.
+    pub fn locate(&self, p: [f64; 2]) -> f64 {
+        let total = self.total();
+        if self.coords.len() < 2 || total <= 0.0 {
+            return 0.0;
+        }
+        let c = cell(p);
+        let mut best: Option<(f64, f64)> = None;
+        // Look in widening rings of cells; the nearest segment is found once a ring has a hit
+        // and the next ring is checked too (a segment in it can still be closer).
+        let mut found_at = None;
+        for r in 0..=20 {
+            for x in c.0 - r..=c.0 + r {
+                for y in c.1 - r..=c.1 + r {
+                    if (x - c.0).abs() != r && (y - c.1).abs() != r {
+                        continue;
+                    }
+                    for &i in self.grid.get(&(x, y)).into_iter().flatten() {
+                        let pr = self.project(i, p);
+                        if best.map_or(true, |b| pr.0 < b.0) {
+                            best = Some(pr);
+                        }
+                    }
+                }
+            }
+            match (best, found_at) {
+                (Some(_), None) => found_at = Some(r),
+                (Some(_), Some(f)) if r > f => break,
+                _ => {}
+            }
+        }
+        let best = best.unwrap_or_else(|| {
+            (0..self.coords.len() - 1)
+                .map(|i| self.project(i, p))
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .unwrap()
+        });
+        best.1 / total
+    }
+
+    fn point_at(&self, dist: f64) -> (usize, [f64; 2]) {
+        let i = self
+            .cum
+            .partition_point(|&c| c < dist)
+            .clamp(1, self.coords.len() - 1);
+        let (d0, d1) = (self.cum[i - 1], self.cum[i]);
+        let t = if d1 > d0 {
+            ((dist - d0) / (d1 - d0)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let (p, q) = (self.coords[i - 1], self.coords[i]);
+        (i, [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t])
+    }
+
+    /// The part of the route between fractions `a` and `b` (a <= b).
+    pub fn piece(&self, a: f64, b: f64) -> Vec<[f64; 2]> {
+        let total = self.total();
+        if self.coords.len() < 2 || total <= 0.0 {
+            return vec![];
+        }
+        let (ia, pa) = self.point_at(a.clamp(0.0, 1.0) * total);
+        let (ib, pb) = self.point_at(b.clamp(0.0, 1.0) * total);
+        let mut out = vec![pa];
+        out.extend_from_slice(&self.coords[ia..ib]);
+        out.push(pb);
+        out.iter()
+            .map(|c| [(c[0] * 1e6).round() / 1e6, (c[1] * 1e6).round() / 1e6])
+            .collect()
+    }
 }
 
 /// Travel time for a route: each section at its speed, parts with no section (car parks,
@@ -283,7 +428,8 @@ async fn evaluate(
     let now = chrono::Utc::now().timestamp();
     let mut con = st.valkey.clone();
     let len = line_length_m(&coords);
-    let secs = route_sections(&st.pool, &coords, 30, vehicle, hour, true).await?;
+    let secs = route_sections(&st.pool, &coords, 30, vehicle, hour).await?;
+    let cutter = RouteGeom::new(&coords);
 
     // Live speeds for these sections.
     let mut live: HashMap<i64, Live> = HashMap::new();
@@ -312,6 +458,7 @@ async fn evaluate(
 
     // Traffic-coloured pieces: one MultiLineString per level.
     let mut pieces: HashMap<&str, Vec<Value>> = HashMap::new();
+    let mut runs: Vec<(&str, f64, f64)> = Vec::new();
     let (mut measured_m, mut learned_road_m, mut live_m, mut secs_m) = (0.0, 0.0, 0.0, 0.0);
     for s in &secs {
         secs_m += s.length_m;
@@ -331,8 +478,16 @@ async fn evaluate(
         } else {
             "unknown"
         };
-        if let Some(g) = &s.geometry {
-            pieces.entry(lv).or_default().push(g["coordinates"].clone());
+        // Neighbouring sections at the same level become one piece.
+        match runs.last_mut() {
+            Some(run) if run.0 == lv && s.a <= run.2 + 1e-4 => run.2 = run.2.max(s.b),
+            _ => runs.push((lv, s.a, s.b)),
+        }
+    }
+    for (lv, a, b) in runs {
+        let piece = cutter.piece(a, b);
+        if piece.len() >= 2 {
+            pieces.entry(lv).or_default().push(json!(piece));
         }
     }
 
@@ -417,9 +572,37 @@ mod tests {
             hour_kmh: None,
             any_kmh: None,
             ref_kmh: 36.0,
-            geometry: None,
+            a: 0.0,
+            b: 1.0,
         };
         // 1 km at 36 km/h = 100 s, plus 1 km with no section at the same average speed.
         assert!((eta_s(2000.0, &[s], |s| s.expected_kmh) - 200.0).abs() < 1e-6);
+    }
+}
+
+#[cfg(test)]
+mod cutter_tests {
+    use super::RouteGeom;
+
+    #[test]
+    fn cuts_between_fractions() {
+        let line = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]];
+        let c = RouteGeom::new(&line);
+        // Halfway along the first leg to halfway up the second.
+        assert_eq!(
+            c.piece(0.25, 0.75),
+            vec![[0.5, 0.0], [1.0, 0.0], [1.0, 0.5]]
+        );
+        assert_eq!(c.piece(0.0, 0.25), vec![[0.0, 0.0], [0.5, 0.0]]);
+    }
+
+    #[test]
+    fn locates_points_along_the_route() {
+        let line = [[0.0, 0.0], [0.01, 0.0], [0.01, 0.01]];
+        let g = RouteGeom::new(&line);
+        assert!((g.locate([0.005, 0.0001]) - 0.25).abs() < 1e-9);
+        assert!((g.locate([0.0102, 0.0075]) - 0.875).abs() < 1e-9);
+        // Far away (beyond the grid search): still the nearest end.
+        assert!((g.locate([0.5, 0.5]) - 1.0).abs() < 1e-9);
     }
 }

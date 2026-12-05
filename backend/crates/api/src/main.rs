@@ -449,7 +449,7 @@ async fn compare_routes(State(st): St, Json(req): Json<CompareReq>) -> ApiResult
             return Err(ApiError(StatusCode::BAD_REQUEST, "each route needs 2 to 5000 points".into()));
         }
         let length_m = directions::line_length_m(&r.coordinates);
-        let rows = directions::route_sections(&st.pool, &r.coordinates, days, req.vehicle, hour, false).await?;
+        let rows = directions::route_sections(&st.pool, &r.coordinates, days, req.vehicle, hour).await?;
         let secs_len: f64 = rows.iter().map(|s| s.length_m).sum();
         let data_len: f64 = rows.iter().filter(|s| s.learned_kmh().is_some()).map(|s| s.length_m).sum();
         let ids: Vec<i64> = rows.iter().map(|s| s.id).collect();
