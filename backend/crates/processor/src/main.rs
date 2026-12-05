@@ -170,7 +170,7 @@ async fn handle(ctx: &Ctx, trips: &mut HashMap<String, trip::TripState>, batch: 
         state.vehicle = batch.vehicle as i16;
     }
 
-    let ready = state.admit(fixes, batch.trip_end);
+    let ready = state.admit(fixes, batch.trip_end, batch.trimmed_on_device);
     let mut out = trip::Outputs::default();
     if !ready.is_empty() {
         let ctx_fix = state.context();

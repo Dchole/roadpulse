@@ -20,6 +20,10 @@ message TelemetryBatch {
   string app_version = 7;
   // What the driver is driving. Lets us tell roads cars use from paths only motorbikes take.
   Vehicle vehicle = 8;
+  // True when the app already removed the trip's start (fixes within 300 m of it) and its
+  // last 300 m before sending, so they never leave the phone. The server then does not trim
+  // again. Clients that don't set it are trimmed on the server.
+  bool trimmed_on_device = 9;
 }
 
 enum Vehicle {

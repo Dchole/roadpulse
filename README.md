@@ -21,6 +21,10 @@ No driver is ever shown on the map. Only the state of the roads.
 |---|---|
 | ![Street search](docs/street-search.png) | ![Directions](docs/directions.png) |
 
+| Driver app: consent | Ready to share | Sharing a trip |
+|---|---|---|
+| ![Consent](docs/android-consent.png) | ![Home](docs/android-home.png) | ![Recording](docs/android-recording.png) |
+
 ## Architecture
 
 ```
@@ -47,10 +51,11 @@ Driver app ──protobuf batches (gzip)──► ingest (Rust/Axum) ──► N
 | Simulator | `backend/crates/simulator` | Fake drivers in 14 Ghanaian cities with rush hours, congestion hotspots, rough roads, passenger pickups and unmapped shortcuts |
 | Database | `db/migrations` | Schema, Timescale hypertable + hourly rollup, stats and discovery jobs, tile functions |
 | Website | `web/` | Live map, three colour modes, road details with speed-by-hour chart, search, street details, directions |
+| Driver app | `android/` | Android (Kotlin, Compose): opt-in trip sharing, on-phone privacy trimming, road roughness, offline queue, upload. See [android/README.md](android/README.md) |
 
 ### How the data is processed
 
-1. **Privacy.** The first and last 300 m of every trip are thrown away, so nobody can learn where a driver starts or ends (home, work). Device and trip IDs are stored only as salted one-way hashes. Contributor counts use HyperLogLog, so no list of devices is kept.
+1. **Privacy.** The first and last 300 m of every trip are thrown away, so nobody can learn where a driver starts or ends (home, work). The Android app does this on the phone, so those fixes are never sent (batches say `trimmed_on_device`); the server trims batches from other clients. Device and trip IDs are stored only as salted one-way hashes. Contributor counts use HyperLogLog, so no list of devices is kept.
 2. **Map matching.** Valhalla snaps noisy GPS onto real roads. Points with no road within ~40 m are treated as off-road.
 3. **Vehicle type.** The app sends car, motorbike, tricycle or van/truck with each trip. Every observation keeps it, so the data can show that cars (not only okadas) really use a road.
 4. **Speeds.** Per section and trip, space-mean speed (distance / time), using GPS Doppler speed where available. A stop of more than 90 s (waiting for a passenger, parked) is removed, because it isn't traffic. Short stops (lights, jams) are kept.
@@ -134,7 +139,7 @@ cd ../backend && cargo test                                   # unit tests
 | POST | `/v1/devices/register` | `{"device_id": "<random install id>"}` → `{"token": "..."}` |
 | POST | `/v1/telemetry` | `TelemetryBatch` protobuf, `Content-Encoding: gzip` optional, `Authorization: Bearer <token>` → `202` |
 
-The app should batch fixes (one every 2–3 s, upload every ~30 s), mark the last batch `trip_end`, and retry with the same `seq` on failure. Duplicates are dropped.
+The app should batch fixes (one every 2–3 s, upload every ~30–60 s), mark the last batch `trip_end`, and retry with the same `seq` on failure. Duplicates are dropped. Set `trimmed_on_device` only if the app already removed the trip's start and end itself; otherwise the server does it.
 
 ### Public (api, port 8081; `/api` behind the web server)
 
@@ -174,7 +179,7 @@ On a 4-core machine running everything at once, the processor handled about 7,00
 
 ## Not done yet
 
-- **Android driver app** (Kotlin): opt-in trip sharing, foreground location service, accelerometer roughness, offline buffering, protobuf upload
+- Driver app: not yet tried on a real phone or in traffic (this environment has no emulator; the app is tested with Robolectric). No iOS app. Release signing and a production server URL aren't set up
 - Partner key management (keys are an env var for now), usage metering, rate limiting on ingest
 - Self-hosted Ghana basemap (PMTiles) instead of OpenFreeMap
 - Search: places drawn as OSM multipolygon relations (some campuses and large sites) aren't indexed yet; road reference numbers (N1, N6) aren't searchable

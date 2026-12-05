@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A road with a pulse line across it. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#33FFFFFF" android:pathData="M44,30 L64,30 L76,78 L32,78 Z" />
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="2.5" android:strokeLineCap="round"
+        android:pathData="M54,34 L54,40 M54,48 L54,56 M54,64 L54,74" />
+    <path android:strokeColor="#FFFDE68A" android:strokeWidth="4.5" android:strokeLineCap="round"
+        android:strokeLineJoin="round" android:fillColor="#00000000"
+        android:pathData="M26,56 L40,56 L46,44 L54,68 L61,50 L66,56 L82,56" />
+</vector>

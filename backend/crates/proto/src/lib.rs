@@ -77,6 +77,7 @@ impl TelemetryBatch {
             fixes,
             app_version: String::new(),
             vehicle: 0,
+            trimmed_on_device: false,
         }
     }
 }

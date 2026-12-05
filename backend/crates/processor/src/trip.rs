@@ -119,7 +119,8 @@ impl TripState {
     /// Accept new fixes and return the ones that are safe to process now.
     /// Drops the start of the trip and holds back the most recent stretch until
     /// the driver has moved on; on trip end the held stretch is discarded.
-    pub fn admit(&mut self, mut fixes: Vec<AbsFix>, trip_end: bool) -> Vec<AbsFix> {
+    /// `trimmed_on_device`: the app already did this, so everything valid is passed on.
+    pub fn admit(&mut self, mut fixes: Vec<AbsFix>, trip_end: bool, trimmed_on_device: bool) -> Vec<AbsFix> {
         fixes.sort_by_key(|f| f.t_ms);
         let mut newest = self.held.back().map(|f| f.t_ms).or(self.last.map(|l| l.0.t_ms)).unwrap_or(i64::MIN);
         for f in fixes {
@@ -128,13 +129,17 @@ impl TripState {
             }
             newest = f.t_ms;
             let first = *self.first.get_or_insert((f.lat, f.lon));
-            if !self.started {
+            if !self.started && !trimmed_on_device {
                 if haversine(first.0, first.1, f.lat, f.lon) < PRIVACY_RADIUS_M {
                     continue;
                 }
                 self.started = true;
             }
             self.held.push_back(f);
+        }
+        if trimmed_on_device {
+            self.started = true;
+            return self.held.drain(..).collect();
         }
         if trip_end {
             self.held.clear();
@@ -368,7 +373,7 @@ mod tests {
     fn trims_trip_start_and_end() {
         let mut t = TripState::new(1, 2, 0);
         let fixes = drive(-1.770, 36.0, 200, 0); // 10 m/s, 2 km
-        let ready = t.admit(fixes.clone(), false);
+        let ready = t.admit(fixes.clone(), false, false);
         // Nothing within 300 m of the start, and the last ~300 m held back.
         let first = ready.first().unwrap();
         assert!(haversine(4.9, -1.770, first.lat, first.lon) >= PRIVACY_RADIUS_M);
@@ -376,7 +381,18 @@ mod tests {
         let end = fixes.last().unwrap();
         assert!(haversine(last.lat, last.lon, end.lat, end.lon) >= PRIVACY_RADIUS_M - 25.0);
         // Ending the trip discards the held stretch.
-        assert!(t.admit(vec![], true).is_empty());
+        assert!(t.admit(vec![], true, false).is_empty());
+    }
+
+    #[test]
+    fn trusts_trimming_done_on_the_phone() {
+        let mut t = TripState::new(1, 2, 0);
+        let fixes = drive(-1.770, 36.0, 50, 0);
+        let n = fixes.iter().filter(|f| f.accuracy <= 50.0).count();
+        assert_eq!(t.admit(fixes, false, true).len(), n);
+        let more = drive(-1.760, 36.0, 5, 60_000);
+        // The final batch's fixes are passed on too: the phone already dropped the last 300 m.
+        assert_eq!(t.admit(more, true, true).len(), 5);
     }
 
     #[test]
