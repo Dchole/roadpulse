@@ -145,7 +145,8 @@ async fn worker(ctx: Arc<Ctx>, mut rx: mpsc::Receiver<(jetstream::Message, Telem
                 let idle: Vec<String> = trips.iter().filter(|(_, t)| now - t.last_batch_ms > TRIP_IDLE_MS).map(|(k, _)| k.clone()).collect();
                 for k in idle {
                     if let Some(mut t) = trips.remove(&k) {
-                        let out = t.finish();
+                        let mut out = t.finish();
+                        out.vehicle = t.vehicle;
                         if let Err(e) = ctx.store.write(t.device_key, t.trip_key, false, now, &out).await {
                             warn!(error = %e, "flushing idle trip failed");
                         }
@@ -165,6 +166,9 @@ async fn handle(ctx: &Ctx, trips: &mut HashMap<String, trip::TripState>, batch: 
         trip::TripState::new(anon_key(&ctx.salt, &batch.device_id), anon_key(&ctx.salt, &batch.trip_id), now)
     });
     state.last_batch_ms = now;
+    if batch.vehicle != 0 {
+        state.vehicle = batch.vehicle as i16;
+    }
 
     let ready = state.admit(fixes, batch.trip_end);
     let mut out = trip::Outputs::default();
@@ -177,6 +181,7 @@ async fn handle(ctx: &Ctx, trips: &mut HashMap<String, trip::TripState>, batch: 
         out = state.process(&window, &matched, ctx_fix.is_some(), &ctx.store.index);
     }
     let (dk, tk) = (state.device_key, state.trip_key);
+    out.vehicle = state.vehicle;
     if batch.trip_end {
         let fin = state.finish();
         out.obs.extend(fin.obs);

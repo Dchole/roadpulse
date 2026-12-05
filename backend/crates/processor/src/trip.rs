@@ -41,6 +41,8 @@ pub struct Fragment {
 
 #[derive(Debug, Default)]
 pub struct Outputs {
+    /// vehicle type of the trip (proto Vehicle enum)
+    pub vehicle: i16,
     pub obs: Vec<Obs>,
     pub fragments: Vec<Fragment>,
     pub metres: f64,
@@ -71,6 +73,7 @@ struct OffPt {
 #[derive(Debug)]
 pub struct TripState {
     pub device_key: i64,
+    pub vehicle: i16,
     pub trip_key: i64,
     /// wall-clock ms of the last batch, for expiry
     pub last_batch_ms: i64,
@@ -87,6 +90,7 @@ impl TripState {
     pub fn new(device_key: i64, trip_key: i64, now_ms: i64) -> Self {
         Self {
             device_key,
+            vehicle: 0,
             trip_key,
             last_batch_ms: now_ms,
             first: None,

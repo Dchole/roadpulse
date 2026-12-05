@@ -403,6 +403,139 @@ async fn partner_discovered(State(st): St, Query(q): Query<BboxQuery>) -> ApiRes
     Ok(Json(json!({ "type": "FeatureCollection", "features": features })))
 }
 
+#[derive(Deserialize)]
+struct CompareReq {
+    routes: Vec<RouteIn>,
+    /// proto Vehicle enum: 0 = all, 1 car, 2 motorbike, 3 tricycle, 4 van/truck
+    #[serde(default)]
+    vehicle: i16,
+    /// local hour (Ghana = UTC) for the ETA; default now
+    hour: Option<i32>,
+    /// history window in days; default 30
+    days: Option<i32>,
+}
+
+#[derive(Deserialize)]
+struct RouteIn {
+    name: String,
+    /// [[lon, lat], ...]
+    coordinates: Vec<[f64; 2]>,
+}
+
+const VEHICLES: [&str; 5] = ["unknown", "car", "motorbike", "tricycle", "van_truck"];
+
+/// Compare candidate routes using what contributors actually drove:
+/// ETA from learned speeds (for the vehicle type and hour), and how many trips took each route.
+async fn compare_routes(State(st): St, Json(req): Json<CompareReq>) -> ApiResult<Json<Value>> {
+    if req.routes.is_empty() || req.routes.len() > 5 {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "give 1 to 5 routes".into()));
+    }
+    let hour = req.hour.unwrap_or_else(|| chrono::Timelike::hour(&chrono::Utc::now()) as i32).clamp(0, 23);
+    let days = req.days.unwrap_or(30).clamp(1, 365);
+    let mut out = Vec::new();
+    for r in &req.routes {
+        if r.coordinates.len() < 2 || r.coordinates.len() > 5000 {
+            return Err(ApiError(StatusCode::BAD_REQUEST, "each route needs 2 to 5000 points".into()));
+        }
+        let geojson = json!({ "type": "LineString", "coordinates": r.coordinates }).to_string();
+        // Sections the route runs along (60%+ of the section within 12 m of the route), in route order,
+        // with learned speeds for this vehicle type: at this hour (+-1 h), else any hour, else road class.
+        let rows = sqlx::query(
+            "WITH r AS (SELECT ST_SetSRID(ST_GeomFromGeoJSON($1), 4326) AS g),
+             secs AS (
+                SELECT s.id, s.length_m, s.expected_kmh, s.name,
+                       ST_LineLocatePoint(r.g, ST_LineInterpolatePoint(s.geom, 0.5)) AS pos
+                FROM road_sections s, r
+                WHERE ST_DWithin(s.geom, r.g, 0.00015)
+                  AND ST_Length(ST_Intersection(s.geom, ST_Buffer(r.g::geography, 12)::geometry)::geography) >= 0.6 * s.length_m
+             ),
+             obs AS (
+                SELECT o.section_id, o.trip_key, o.vehicle, o.speed_kmh, extract(hour FROM o.time)::int AS h
+                FROM section_obs o JOIN secs ON secs.id = o.section_id
+                WHERE o.time > now() - make_interval(days => $2)
+             )
+             SELECT secs.id, secs.length_m, secs.expected_kmh, secs.name, secs.pos,
+                    (SELECT avg(speed_kmh) FROM obs WHERE obs.section_id = secs.id AND ($3 = 0 OR vehicle = $3)
+                        AND least(abs(h - $4), 24 - abs(h - $4)) <= 1)::real AS hour_kmh,
+                    (SELECT avg(speed_kmh) FROM obs WHERE obs.section_id = secs.id AND ($3 = 0 OR vehicle = $3))::real AS any_kmh,
+                    (SELECT count(*) FROM obs WHERE obs.section_id = secs.id)::int AS n
+             FROM secs ORDER BY secs.pos",
+        )
+        .bind(&geojson)
+        .bind(days)
+        .bind(req.vehicle)
+        .bind(hour)
+        .fetch_all(&st.pool)
+        .await?;
+
+        let length_m: f64 = sqlx::query_scalar("SELECT ST_Length(ST_SetSRID(ST_GeomFromGeoJSON($1), 4326)::geography)")
+            .bind(&geojson)
+            .fetch_one(&st.pool)
+            .await?;
+
+        let (mut secs_time, mut secs_len, mut data_len) = (0.0f64, 0.0f64, 0.0f64);
+        let mut ids = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let len = row.get::<f32, _>("length_m") as f64;
+            let learned = row.get::<Option<f32>, _>("hour_kmh").or(row.get::<Option<f32>, _>("any_kmh"));
+            let kmh = learned.unwrap_or(row.get::<f32, _>("expected_kmh")).max(3.0) as f64;
+            if learned.is_some() {
+                data_len += len;
+            }
+            secs_len += len;
+            secs_time += len / (kmh / 3.6);
+            ids.push(row.get::<i64, _>("id"));
+        }
+        // The first and last 300 m of every trip are dropped for privacy, so a trip "took this route"
+        // if it covered 60% of the route's middle (or of the whole route, if it is short).
+        let middle: Vec<i64> = rows
+            .iter()
+            .filter(|row| {
+                let at = row.get::<f64, _>("pos") * length_m;
+                // Very short sections (junction stubs) rarely get a reading of their own.
+                row.get::<f32, _>("length_m") >= 50.0 && (length_m < 1200.0 || (at > 300.0 && at < length_m - 300.0))
+            })
+            .map(|row| row.get::<i64, _>("id"))
+            .collect();
+
+        // Parts of the route not matched to a section (e.g. car parks) at the route's average speed.
+        let avg_ms = if secs_time > 0.0 { secs_len / secs_time } else { 30.0 / 3.6 };
+        let eta_s = secs_time + (length_m - secs_len).max(0.0) / avg_ms;
+
+        let trips = sqlx::query(
+            "WITH t AS (
+                SELECT trip_key, max(vehicle) AS vehicle, count(DISTINCT section_id) AS hit
+                FROM section_obs WHERE section_id = ANY($1) AND time > now() - make_interval(days => $2)
+                GROUP BY trip_key)
+             SELECT vehicle, count(*)::int AS n FROM t WHERE hit >= greatest(1, ceil(0.6 * $3)) GROUP BY vehicle",
+        )
+        .bind(&middle)
+        .bind(days)
+        .bind(middle.len() as i32)
+        .fetch_all(&st.pool)
+        .await?;
+        let mut by_vehicle = serde_json::Map::new();
+        let mut total = 0;
+        for t in &trips {
+            let v = t.get::<i16, _>("vehicle").clamp(0, 4) as usize;
+            let n = t.get::<i32, _>("n");
+            total += n;
+            by_vehicle.insert(VEHICLES[v].into(), json!(n));
+        }
+
+        out.push(json!({
+            "name": r.name,
+            "length_m": length_m.round(),
+            "eta_min": (eta_s / 60.0 * 10.0).round() / 10.0,
+            "avg_kmh": ((length_m / eta_s) * 3.6 * 10.0).round() / 10.0,
+            "sections": ids.len(),
+            "data_coverage": if secs_len > 0.0 { ((data_len / secs_len) * 100.0).round() } else { 0.0 },
+            "trips": { "total": total, "by_vehicle": by_vehicle },
+        }));
+    }
+    Ok(Json(json!({ "hour": hour, "days": days, "vehicle": VEHICLES[req.vehicle.clamp(0, 4) as usize], "routes": out })))
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     rp_common::init_tracing();
@@ -445,6 +578,7 @@ async fn main() -> Result<()> {
         .route("/v1/discovered/{id}", get(discovered))
         .route("/v1/live", get(live))
         .route("/v1/live/ws", get(live_ws))
+        .route("/v1/routes/compare", axum::routing::post(compare_routes))
         .nest("/v1/partner", partner)
         .layer(CompressionLayer::new())
         .layer(CorsLayer::permissive())

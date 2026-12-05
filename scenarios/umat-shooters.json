@@ -1,0 +1,16 @@
+{
+  "name": "UMaT to Shooters, Tarkwa",
+  "notes": "Locals (cars and motorbikes) take the 2.0 km north route. Google sends cars on a 3.5 km south loop via Nsuta Junction; some car drivers follow it. Shares are assumptions for the test, not measurements.",
+  "a": [5.29625, -2.00077],
+  "b": [5.29205, -1.99805],
+  "routes": {
+    "local_route": { "via": [] },
+    "google_car_route": { "via": [[5.28511, -2.00506]] }
+  },
+  "mix": [
+    { "vehicle": "car", "share": 0.55, "routes": { "local_route": 0.85, "google_car_route": 0.15 } },
+    { "vehicle": "motorbike", "share": 0.45, "routes": { "local_route": 1.0 } }
+  ],
+  "drivers": 40,
+  "trips_per_day": 90
+}

@@ -68,8 +68,8 @@ impl Store {
             let rough: Vec<Option<f32>> = out.obs.iter().map(|o| o.roughness).collect();
             let stopped: Vec<f32> = out.obs.iter().map(|o| o.stopped_s).collect();
             sqlx::query(
-                "INSERT INTO section_obs (time, section_id, trip_key, speed_kmh, roughness, stopped_s)
-                 SELECT t, s, $3, v, r, st FROM UNNEST($1::timestamptz[], $2::bigint[], $4::real[], $5::real[], $6::real[]) AS u(t, s, v, r, st)",
+                "INSERT INTO section_obs (time, section_id, trip_key, speed_kmh, roughness, stopped_s, vehicle)
+                 SELECT t, s, $3, v, r, st, $7 FROM UNNEST($1::timestamptz[], $2::bigint[], $4::real[], $5::real[], $6::real[]) AS u(t, s, v, r, st)",
             )
             .bind(&times)
             .bind(&ids)
@@ -77,6 +77,7 @@ impl Store {
             .bind(&speeds)
             .bind(&rough)
             .bind(&stopped)
+            .bind(out.vehicle)
             .execute(&mut *tx)
             .await?;
 
@@ -113,8 +114,8 @@ impl Store {
                 f.coords.iter().map(|(x, y)| format!("{x:.7} {y:.7}")).collect::<Vec<_>>().join(",")
             );
             sqlx::query(
-                "INSERT INTO offroad_fragments (trip_key, device_key, observed_at, avg_kmh, roughness, length_m, geom)
-                 VALUES ($1, $2, $3, $4, $5, $6, ST_GeomFromText($7, 4326))",
+                "INSERT INTO offroad_fragments (trip_key, device_key, observed_at, avg_kmh, roughness, length_m, geom, vehicle)
+                 VALUES ($1, $2, $3, $4, $5, $6, ST_GeomFromText($7, 4326), $8)",
             )
             .bind(trip_key)
             .bind(device_key)
@@ -123,6 +124,7 @@ impl Store {
             .bind(f.roughness)
             .bind(f.length_m as f32)
             .bind(wkt)
+            .bind(out.vehicle)
             .execute(&mut *tx)
             .await?;
         }

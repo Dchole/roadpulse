@@ -76,6 +76,7 @@ impl TelemetryBatch {
             base_time_ms: base,
             fixes,
             app_version: String::new(),
+            vehicle: 0,
         }
     }
 }

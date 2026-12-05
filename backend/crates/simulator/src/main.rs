@@ -21,6 +21,8 @@ use serde_json::{json, Value};
 use std::{io::Write, sync::Arc, time::Duration};
 use tracing::{info, warn};
 
+mod scenario;
+
 struct City {
     name: &'static str,
     lat: f64,
@@ -47,7 +49,7 @@ const CITIES: &[City] = &[
 ];
 
 /// Place where traffic builds up in rush hour (market, junction, lorry station).
-struct Hotspot {
+pub(crate) struct Hotspot {
     lat: f64,
     lon: f64,
     radius_m: f64,
@@ -56,7 +58,7 @@ struct Hotspot {
 }
 
 /// Stretch of bad road: always slow and bumpy.
-struct RoughZone {
+pub(crate) struct RoughZone {
     lat: f64,
     lon: f64,
     radius_m: f64,
@@ -65,14 +67,14 @@ struct RoughZone {
 }
 
 /// Drivable path that is not on the map.
-struct Shortcut {
+pub(crate) struct Shortcut {
     coords: Vec<(f64, f64)>, // lon, lat
 }
 
-struct CityWorld {
-    hotspots: Vec<Hotspot>,
-    rough: Vec<RoughZone>,
-    shortcuts: Vec<Shortcut>,
+pub(crate) struct CityWorld {
+    pub(crate) hotspots: Vec<Hotspot>,
+    pub(crate) rough: Vec<RoughZone>,
+    pub(crate) shortcuts: Vec<Shortcut>,
 }
 
 struct World {
@@ -181,7 +183,7 @@ async fn try_shortcut(rng: &mut StdRng, c: &City, pool: &sqlx::PgPool) -> Result
 }
 
 /// 0..1: how much rush hour there is right now (Ghana is on GMT, so UTC = local).
-fn rush(t_ms: i64) -> f64 {
+pub(crate) fn rush(t_ms: i64) -> f64 {
     let t = Utc.timestamp_millis_opt(t_ms).unwrap();
     let h = t.hour() as f64 + t.minute() as f64 / 60.0;
     let g = |mu: f64, s: f64| (-(h - mu).powi(2) / (2.0 * s * s)).exp();
@@ -194,14 +196,14 @@ fn rush(t_ms: i64) -> f64 {
     }
 }
 
-struct Leg {
-    coords: Vec<(f64, f64)>, // lon, lat
-    speeds: Vec<f64>,        // base m/s for segment i -> i+1
-    offroad: bool,
-    stops: Vec<usize>,       // vertex indices with traffic lights / junctions
+pub(crate) struct Leg {
+    pub(crate) coords: Vec<(f64, f64)>, // lon, lat
+    pub(crate) speeds: Vec<f64>,        // base m/s for segment i -> i+1
+    pub(crate) offroad: bool,
+    pub(crate) stops: Vec<usize>,       // vertex indices with traffic lights / junctions
 }
 
-fn decode_polyline6(s: &str) -> Vec<(f64, f64)> {
+pub(crate) fn decode_polyline6(s: &str) -> Vec<(f64, f64)> {
     let (mut lat, mut lon, mut out) = (0i64, 0i64, Vec::new());
     let b = s.as_bytes();
     let mut i = 0;
@@ -226,9 +228,20 @@ fn decode_polyline6(s: &str) -> Vec<(f64, f64)> {
     out
 }
 
-async fn route(http: &reqwest::Client, valhalla: &str, from: (f64, f64), to: (f64, f64)) -> Result<Option<Leg>> {
+pub(crate) async fn route(http: &reqwest::Client, valhalla: &str, from: (f64, f64), to: (f64, f64)) -> Result<Option<Leg>> {
+    route_via(http, valhalla, &[from, to]).await
+}
+
+/// Route through (lat, lon) points in order; points between the ends are pass-through, not stops.
+pub(crate) async fn route_via(http: &reqwest::Client, valhalla: &str, pts: &[(f64, f64)]) -> Result<Option<Leg>> {
+    let n = pts.len();
+    let locations: Vec<Value> = pts
+        .iter()
+        .enumerate()
+        .map(|(i, p)| json!({"lat": p.0, "lon": p.1, "type": if i == 0 || i == n - 1 { "break" } else { "through" }}))
+        .collect();
     let body = json!({
-        "locations": [{"lat": from.0, "lon": from.1}, {"lat": to.0, "lon": to.1}],
+        "locations": locations,
         "costing": "auto",
         "directions_type": "maneuvers",
     });
@@ -261,16 +274,18 @@ async fn route(http: &reqwest::Client, valhalla: &str, from: (f64, f64), to: (f6
     Ok(Some(Leg { coords, speeds, offroad: false, stops }))
 }
 
-struct Driver {
-    device_id: String,
-    token: String,
-    city: usize,
+pub(crate) struct Driver {
+    pub(crate) device_id: String,
+    pub(crate) token: String,
+    /// proto Vehicle enum value (0 = unknown)
+    pub(crate) vehicle: i32,
+    pub(crate) city: usize,
     /// some drivers know shortcuts
-    uses_shortcuts: bool,
+    pub(crate) uses_shortcuts: bool,
 }
 
 /// Simulate one trip, returning fixes every `interval_s` starting at `t0_ms`.
-fn drive(rng: &mut StdRng, legs: &[Leg], cw: &CityWorld, t0_ms: i64, interval_s: f64) -> Vec<AbsFix> {
+pub(crate) fn drive(rng: &mut StdRng, legs: &[Leg], cw: &CityWorld, t0_ms: i64, interval_s: f64) -> Vec<AbsFix> {
     let noise = Normal::new(0.0, 1.0).unwrap();
     let mut fixes = Vec::new();
     let mut t = t0_ms as f64;
@@ -376,7 +391,9 @@ async fn plan_trip(rng: &mut StdRng, http: &reqwest::Client, valhalla: &str, wor
     Ok(route(http, valhalla, from, to).await?.map(|l| vec![l]))
 }
 
-async fn upload(http: &reqwest::Client, ingest: &str, d: &Driver, batch: &TelemetryBatch) -> Result<()> {
+pub(crate) async fn upload(http: &reqwest::Client, ingest: &str, d: &Driver, batch: &TelemetryBatch) -> Result<()> {
+    let mut batch = batch.clone();
+    batch.vehicle = d.vehicle;
     let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
     gz.write_all(&batch.encode_to_vec())?;
     let body = gz.finish()?;
@@ -400,7 +417,7 @@ async fn upload(http: &reqwest::Client, ingest: &str, d: &Driver, batch: &Teleme
     anyhow::bail!("upload failed after retries")
 }
 
-async fn register(http: &reqwest::Client, ingest: &str, device_id: &str) -> Result<String> {
+pub(crate) async fn register(http: &reqwest::Client, ingest: &str, device_id: &str) -> Result<String> {
     let v: Value = http
         .post(format!("{ingest}/v1/devices/register"))
         .json(&json!({ "device_id": device_id }))
@@ -440,6 +457,10 @@ async fn main() -> Result<()> {
     let seed: u64 = env_parse("SIM_SEED", 7);
 
     let http = reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?;
+    if mode == "scenario" {
+        let file = args.get(2).context("usage: simulator scenario <file.json> [--days N]")?;
+        return scenario::run(&http, &ingest, &valhalla, file, days, seed).await;
+    }
     let pool = match std::env::var("DATABASE_URL") {
         Ok(url) => Some(sqlx::postgres::PgPoolOptions::new().max_connections(4).connect(&url).await?),
         Err(_) => {
@@ -455,7 +476,7 @@ async fn main() -> Result<()> {
     for i in 0..n_drivers {
         let device_id = format!("sim-{seed}-{i:05}-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
         let token = register(&http, &ingest, &device_id).await?;
-        drivers.push(Arc::new(Driver { device_id, token, city: pick_city(&mut rng), uses_shortcuts: rng.random_bool(0.35) }));
+        drivers.push(Arc::new(Driver { device_id, token, vehicle: 1, city: pick_city(&mut rng), uses_shortcuts: rng.random_bool(0.35) }));
     }
     info!(drivers = drivers.len(), mode, "drivers registered");
 

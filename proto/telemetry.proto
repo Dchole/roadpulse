@@ -18,6 +18,16 @@ message TelemetryBatch {
   int64 base_time_ms = 5;
   repeated Fix fixes = 6;
   string app_version = 7;
+  // What the driver is driving. Lets us tell roads cars use from paths only motorbikes take.
+  Vehicle vehicle = 8;
+}
+
+enum Vehicle {
+  VEHICLE_UNKNOWN = 0;
+  VEHICLE_CAR = 1;
+  VEHICLE_MOTORBIKE = 2;   // okada, delivery bikes
+  VEHICLE_TRICYCLE = 3;    // aboboyaa, pragya
+  VEHICLE_VAN_TRUCK = 4;
 }
 
 message Fix {

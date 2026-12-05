@@ -1,0 +1,75 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>UMaT to Shooters: the road Tarkwa drives</title>
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.24.1/dist/maplibre-gl.css">
+<style>
+:root{--ink:#0f172a;--muted:#64748b;--line:#e2e8f0;--accent:#059669;--google:#475569;--found:#c026d3}
+*{box-sizing:border-box}
+body{margin:0;background:#f8fafc;color:var(--ink);font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;-webkit-font-smoothing:antialiased}
+.wrap{display:grid;grid-template-columns:1fr 1.15fr;gap:40px;align-items:center;max-width:1240px;margin:0 auto;padding:48px 40px}
+.brand{display:flex;align-items:center;gap:8px;font-weight:700;font-size:14px;letter-spacing:-.01em}
+.brand i{width:10px;height:10px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 4px #05966933}
+.eyebrow{margin-top:22px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}
+.sim{background:#fffbeb;border:1px solid #fde68a;color:#92400e;padding:3px 8px;border-radius:999px;letter-spacing:.02em}
+h2{font-size:38px;line-height:1.1;letter-spacing:-.025em;margin:12px 0 14px}
+p.lede{font-size:16.5px;line-height:1.6;color:#334155;margin:0 0 22px;max-width:34em}
+.card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px 16px;margin-bottom:10px}
+.card.ours{border-color:#a7f3d0;background:#f0fdf9}
+.row{display:flex;justify-content:space-between;align-items:baseline;gap:14px}
+.who{display:flex;align-items:center;gap:10px;font-weight:600;font-size:14.5px}
+.sw{width:24px;height:5px;border-radius:3px;background:var(--accent)}
+.sw.g{background:repeating-linear-gradient(90deg,var(--google) 0 6px,transparent 6px 10px)}
+.big{font-size:26px;font-weight:700;letter-spacing:-.02em;font-variant-numeric:tabular-nums;white-space:nowrap}
+.big small{font-size:14px;font-weight:600;color:var(--muted);letter-spacing:0;margin-left:4px}
+.sub{margin-top:5px;font-size:13.5px;color:var(--muted);line-height:1.5}
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}
+.stat{background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px 14px}
+.stat b{display:block;font-size:22px;font-variant-numeric:tabular-nums;color:var(--accent)}
+.stat span{font-size:12.5px;color:var(--muted)}
+.foot{font-size:12px;color:var(--muted);margin-top:16px;line-height:1.55}
+#map{width:100%;aspect-ratio:.95;max-height:680px;border-radius:18px;overflow:hidden;border:1px solid var(--line)}
+.lbl{font-size:12px;font-weight:700;padding:5px 9px;border-radius:8px;white-space:nowrap;box-shadow:0 4px 12px -4px #0f172a66;line-height:1}
+.lbl.start{background:var(--accent);color:#fff}.lbl.end{background:var(--ink);color:#fff}
+.lbl.tag{background:#fff;color:var(--accent)}.lbl.tag.g{color:var(--google)}.lbl.found{background:var(--found);color:#fff}
+.key{position:absolute;left:12px;bottom:12px;background:#fffffff2;border-radius:10px;padding:8px 11px;font-size:12px;display:flex;flex-direction:column;gap:5px;box-shadow:0 4px 14px -6px #0f172a55}
+.key div{display:flex;align-items:center;gap:8px}.key i{width:20px;height:4px;border-radius:2px;background:var(--accent)}
+.key i.g{background:repeating-linear-gradient(90deg,var(--google) 0 5px,transparent 5px 8px)}.key i.f{height:6px;background:var(--found)}
+.mapbox{position:relative}
+</style></head><body>
+<section class="wrap">
+ <div>
+  <div class="brand"><i></i>RoadPulse Ghana</div>
+  <div class="eyebrow">UMaT to Shooters, Tarkwa <span class="sim">Simulated test · 14 days</span></div>
+  <h2>The road Tarkwa actually drives.</h2>
+  <p class="lede">Google sends cars the long way round, down to Nsuta Junction and back. Drivers who know Tarkwa go up past the UMaT gate and down Tamso Estate Road. RoadPulse learns that from real trips, so routes and arrival times follow the road people really use.</p>
+  <div class="card ours"><div class="row"><div class="who"><span class="sw"></span>Route drivers use</div><div class="big">2.0 km<small>· 7 min</small></div></div><div class="sub">Driven on 437 car trips and 428 motorbike trips. 82% of car drivers chose it. Simulated drivers took 7 min at 8 am.</div></div>
+  <div class="card"><div class="row"><div class="who"><span class="sw g"></span>Google Maps, by car</div><div class="big">3.5 km<small>· 6 min est.</small></div></div><div class="sub">Google estimates 6 min. Simulated drivers took 10 min on it at 8 am, and only 96 car trips went this way.</div></div>
+  <div class="stats"><div class='stat'><b>1.5 km</b><span>shorter every trip</span></div><div class='stat'><b>3 min</b><span>faster at 8 am</span></div></div>
+  <p class="foot">Test run with simulated drivers on real Tarkwa roads (OpenStreetMap). Travel times are what the simulated trips took at 8 am, not live measurements. Google figures from Google Maps. Basemap © OpenFreeMap, © OpenStreetMap contributors.</p>
+ </div>
+ <div class="mapbox"><div id="map"></div><div class="key"><div><i></i>Route drivers use · 2.0 km</div><div><i class='g'></i>Google Maps, by car · 3.5 km</div></div></div>
+</section>
+<script src="https://unpkg.com/maplibre-gl@5.24.1/dist/maplibre-gl.js"></script>
+<script>
+const D={"ours":[[-2.000793,5.296265],[-2.000676,5.29645],[-2.000508,5.296684],[-2.00037,5.296891],[-2.000234,5.297096],[-2.000086,5.297292],[-1.999966,5.297465],[-1.999792,5.297708],[-1.999542,5.298174],[-1.999434,5.298335],[-1.999368,5.298426],[-1.999285,5.298518],[-1.999096,5.298703],[-1.999028,5.298762],[-1.998419,5.299279],[-1.998026,5.299601],[-1.997953,5.299667],[-1.997883,5.29975],[-1.997607,5.300076],[-1.997454,5.300362],[-1.997388,5.300502],[-1.997292,5.300726],[-1.997096,5.301255],[-1.996697,5.301101],[-1.996578,5.301064],[-1.996197,5.300925],[-1.996021,5.300886],[-1.995752,5.300879],[-1.99559,5.300848],[-1.995565,5.300833],[-1.995537,5.300817],[-1.995511,5.300802],[-1.995457,5.30077],[-1.995332,5.30063],[-1.99528,5.300501],[-1.995222,5.30026],[-1.995182,5.299979],[-1.995162,5.299823],[-1.995154,5.299682],[-1.995127,5.299558],[-1.99508,5.299431],[-1.994973,5.299269],[-1.994882,5.299127],[-1.995018,5.298955],[-1.995074,5.298876],[-1.99514,5.298769],[-1.995194,5.298676],[-1.995219,5.298633],[-1.995423,5.298229],[-1.995476,5.298137],[-1.995545,5.298027],[-1.995798,5.297648],[-1.995853,5.297578],[-1.995898,5.29752],[-1.99597,5.297429],[-1.996098,5.297303],[-1.99616,5.297251],[-1.996364,5.297102],[-1.996406,5.297066],[-1.996449,5.29702],[-1.996485,5.296967],[-1.996523,5.296895],[-1.996679,5.296527],[-1.996835,5.296128],[-1.996885,5.295989],[-1.996919,5.295894],[-1.996932,5.295845],[-1.996939,5.295788],[-1.996943,5.29571],[-1.996954,5.295154],[-1.996945,5.294591],[-1.99696,5.29453],[-1.996978,5.294486],[-1.997207,5.293994],[-1.997354,5.293643],[-1.997391,5.293566],[-1.997485,5.293382],[-1.997658,5.29307],[-1.997692,5.293005],[-1.997814,5.29278],[-1.998085,5.292317],[-1.998178,5.292147],[-1.998045,5.292057]],"google":[[-2.000793,5.296265],[-2.00087,5.296143],[-2.000967,5.296002],[-2.00108,5.295842],[-2.001337,5.29547],[-2.001538,5.295175],[-2.0019,5.294647],[-2.0022,5.294229],[-2.00231,5.294077],[-2.002534,5.293736],[-2.002705,5.293471],[-2.002839,5.29323],[-2.00298,5.292951],[-2.003055,5.292756],[-2.003088,5.292617],[-2.003111,5.292488],[-2.00313,5.292264],[-2.003127,5.292037],[-2.003115,5.291847],[-2.003085,5.291637],[-2.003056,5.291478],[-2.002974,5.291141],[-2.002808,5.290604],[-2.002674,5.290148],[-2.002624,5.289972],[-2.002595,5.289856],[-2.002575,5.289772],[-2.002559,5.289682],[-2.002544,5.289593],[-2.002536,5.289517],[-2.002529,5.289429],[-2.002524,5.289338],[-2.002521,5.289231],[-2.002521,5.2891],[-2.002527,5.289012],[-2.002533,5.28895],[-2.002549,5.288827],[-2.002563,5.288733],[-2.002587,5.288602],[-2.00261,5.288494],[-2.002634,5.288404],[-2.00267,5.288285],[-2.002713,5.288167],[-2.002767,5.288033],[-2.002819,5.287925],[-2.002878,5.287815],[-2.00293,5.287727],[-2.002987,5.287646],[-2.003051,5.287559],[-2.00311,5.287483],[-2.003176,5.287404],[-2.003243,5.287323],[-2.003332,5.287218],[-2.003439,5.287095],[-2.003646,5.286839],[-2.003774,5.286687],[-2.003882,5.286559],[-2.003968,5.286461],[-2.004059,5.286353],[-2.004177,5.286213],[-2.00427,5.286095],[-2.004365,5.285979],[-2.004462,5.28586],[-2.004552,5.285758],[-2.004633,5.285661],[-2.004711,5.285569],[-2.004789,5.285484],[-2.004849,5.285413],[-2.004912,5.285336],[-2.004962,5.28527],[-2.005018,5.285185],[-2.005057,5.285112],[-2.005085,5.285062],[-2.005115,5.284994],[-2.005144,5.284917],[-2.005179,5.284813],[-2.005211,5.284696],[-2.00523,5.284597],[-2.00524,5.284492],[-2.005244,5.284394],[-2.005244,5.284278],[-2.005228,5.284135],[-2.005218,5.284065],[-2.005202,5.283991],[-2.005183,5.283926],[-2.005154,5.283842],[-2.005124,5.283775],[-2.005091,5.283707],[-2.00505,5.283637],[-2.005008,5.283571],[-2.004969,5.283513],[-2.004911,5.283432],[-2.004865,5.283374],[-2.004818,5.283319],[-2.004766,5.283273],[-2.004711,5.283233],[-2.004636,5.28319],[-2.00459,5.283162],[-2.004523,5.283127],[-2.004452,5.283099],[-2.004373,5.283073],[-2.004304,5.283057],[-2.004243,5.283048],[-2.004168,5.283037],[-2.0041,5.283029],[-2.004018,5.283021],[-2.003947,5.283017],[-2.003851,5.28302],[-2.003751,5.283028],[-2.003452,5.283074],[-2.002971,5.283148],[-2.002823,5.28316],[-2.002743,5.283169],[-2.002673,5.283173],[-2.0026,5.283175],[-2.002529,5.283176],[-2.002443,5.283172],[-2.002335,5.283161],[-2.002261,5.283143],[-2.00219,5.283119],[-2.002109,5.283083],[-2.002077,5.283335],[-2.002045,5.283483],[-2.00199,5.283689],[-2.001947,5.283754],[-2.001887,5.283773],[-2.000913,5.283539],[-2.000874,5.283921],[-2.000849,5.284211],[-2.000829,5.284383],[-2.000814,5.28453],[-2.000791,5.284709],[-2.000786,5.284816],[-2.000759,5.284957],[-2.000692,5.285265],[-2.000672,5.285377],[-2.000645,5.285486],[-2.00061,5.285609],[-2.000566,5.285748],[-2.000515,5.28589],[-2.000463,5.286007],[-2.000429,5.286075],[-2.000402,5.28613],[-2.000356,5.286201],[-2.000294,5.286278],[-2.000231,5.286366],[-2.000176,5.286429],[-2.000109,5.286493],[-2.000063,5.286535],[-2.000015,5.286573],[-1.999972,5.286608],[-1.999912,5.286635],[-1.999837,5.286663],[-1.999754,5.286684],[-1.999643,5.286711],[-1.999072,5.286873],[-1.998739,5.287034],[-1.998625,5.287116],[-1.998543,5.287208],[-1.998482,5.287305],[-1.998424,5.287423],[-1.998385,5.28752],[-1.998366,5.287571],[-1.998343,5.287664],[-1.998318,5.287789],[-1.998307,5.288016],[-1.998326,5.288209],[-1.998359,5.288498],[-1.998365,5.288553],[-1.998363,5.288603],[-1.998356,5.288681],[-1.998354,5.288867],[-1.998352,5.288977],[-1.998351,5.289076],[-1.998357,5.289156],[-1.998371,5.289222],[-1.99842,5.289315],[-1.998487,5.289415],[-1.998561,5.289506],[-1.998619,5.289578],[-1.998717,5.289682],[-1.999045,5.289997],[-1.999076,5.290033],[-1.999107,5.290088],[-1.999141,5.290149],[-1.999165,5.290207],[-1.999171,5.290263],[-1.999178,5.290321],[-1.999177,5.290404],[-1.999168,5.290496],[-1.999152,5.290589],[-1.999135,5.290664],[-1.999115,5.290723],[-1.9991,5.290769],[-1.999066,5.290834],[-1.99903,5.29089],[-1.998974,5.29097],[-1.998921,5.291035],[-1.998628,5.291415],[-1.998542,5.291532],[-1.998501,5.291594],[-1.998178,5.292147],[-1.998045,5.292057]],"labels":[{"cls":"start","text":"UMaT","at":[-2.000793,5.296265]},{"cls":"end","text":"Shooters","at":[-1.998045,5.292057]},{"cls":"tag","text":"2.0 km","at":[-1.995798,5.297648],"anchor":"center","offset":[0,0]},{"cls":"tag g","text":"Google: 3.5 km","at":[-2.00427,5.286095],"anchor":"center","offset":[0,0]}]};
+const all=[...D.ours,...D.google];
+const b=all.reduce((a,p)=>[Math.min(a[0],p[0]),Math.min(a[1],p[1]),Math.max(a[2],p[0]),Math.max(a[3],p[1])],[180,90,-180,-90]);
+const map=new maplibregl.Map({container:'map',style:'https://tiles.openfreemap.org/styles/positron',bounds:[[b[0],b[1]],[b[2],b[3]]],
+  fitBoundsOptions:{padding:{top:60,bottom:90,left:50,right:50}},attributionControl:{compact:true},preserveDrawingBuffer:true});
+const line=c=>({type:'Feature',geometry:{type:'LineString',coordinates:c}});
+map.on('load',()=>{
+  const first=map.getStyle().layers.find(l=>l.type==='symbol')?.id;
+  map.addSource('google',{type:'geojson',data:line(D.google)});
+  map.addSource('ours',{type:'geojson',data:line(D.ours)});
+  map.addLayer({id:'g-case',type:'line',source:'google',layout:{'line-cap':'round','line-join':'round'},paint:{'line-color':'#fff','line-width':7}},first);
+  map.addLayer({id:'g',type:'line',source:'google',layout:{'line-join':'round'},paint:{'line-color':'#475569','line-width':4,'line-dasharray':[2,1.6]}},first);
+  if(D.found){map.addSource('found',{type:'geojson',data:line(D.found)});
+    map.addLayer({id:'f',type:'line',source:'found',layout:{'line-cap':'round','line-join':'round'},paint:{'line-color':'#c026d3','line-width':16,'line-opacity':.35}},first);}
+  map.addLayer({id:'o-case',type:'line',source:'ours',layout:{'line-cap':'round','line-join':'round'},paint:{'line-color':'#fff','line-width':9}},first);
+  map.addLayer({id:'o',type:'line',source:'ours',layout:{'line-cap':'round','line-join':'round'},paint:{'line-color':'#059669','line-width':5.5}},first);
+  const mk=(cls,txt,ll,anchor,offset)=>{const e=document.createElement('div');e.className='lbl '+cls;e.textContent=txt;new maplibregl.Marker({element:e,anchor:anchor||'bottom',offset:offset||[0,-8]}).setLngLat(ll).addTo(map);};
+  const dot=(ll,color,square)=>{const e=document.createElement('div');e.style.cssText=`width:14px;height:14px;background:${color};border:2.5px solid #fff;border-radius:${square?'3px':'50%'};box-shadow:0 1px 4px #0006`;new maplibregl.Marker({element:e}).setLngLat(ll).addTo(map);};
+  dot(D.ours[0],'#059669');dot(D.ours[D.ours.length-1],'#0f172a',true);
+  for(const l of D.labels) mk(l.cls,l.text,l.at,l.anchor,l.offset);
+});
+</script></body></html>

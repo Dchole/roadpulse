@@ -47,10 +47,11 @@ Driver app ──protobuf batches (gzip)──► ingest (Rust/Axum) ──► N
 
 1. **Privacy.** The first and last 300 m of every trip are thrown away, so nobody can learn where a driver starts or ends (home, work). Device and trip IDs are stored only as salted one-way hashes. Contributor counts use HyperLogLog, so no list of devices is kept.
 2. **Map matching.** Valhalla snaps noisy GPS onto real roads. Points with no road within ~40 m are treated as off-road.
-3. **Speeds.** Per section and trip, space-mean speed (distance / time), using GPS Doppler speed where available. A stop of more than 90 s (waiting for a passenger, parked) is removed, because it isn't traffic. Short stops (lights, jams) are kept.
-4. **Live.** Each section's live speed averages every trip in the last 15 minutes (Valkey, atomic Lua script) and is pushed to websites over WebSocket.
-5. **Stats** (every minute, only for changed sections): trips 24 h/7 d/30 d, typical speed, clear-road speed (85th percentile), night speed, roughness, condition, and slow cause. There's also an hour-of-week profile over 8 weeks.
-6. **Discovered roads.** Off-road stretches of 150 m or more at vehicle speed become fragments. Fragments that overlap by 60% or more within 25 m are merged. Once 3 different devices have driven one, it is marked **confirmed**.
+3. **Vehicle type.** The app sends car, motorbike, tricycle or van/truck with each trip. Every observation keeps it, so the data can show that cars (not only okadas) really use a road.
+4. **Speeds.** Per section and trip, space-mean speed (distance / time), using GPS Doppler speed where available. A stop of more than 90 s (waiting for a passenger, parked) is removed, because it isn't traffic. Short stops (lights, jams) are kept.
+5. **Live.** Each section's live speed averages every trip in the last 15 minutes (Valkey, atomic Lua script) and is pushed to websites over WebSocket.
+6. **Stats** (every minute, only for changed sections): trips 24 h/7 d/30 d, typical speed, clear-road speed (85th percentile), night speed, roughness, condition, and slow cause. There's also an hour-of-week profile over 8 weeks.
+7. **Discovered roads.** Off-road stretches of 150 m or more at vehicle speed become fragments. Fragments that overlap by 60% or more within 25 m are merged. Once 3 different devices have driven one, it is marked **confirmed**.
 
 Ghana is on GMT all year, so UTC hours are local hours.
 
@@ -94,6 +95,7 @@ PARTNER_API_KEYS=dev-key ./target/release/api &
 export DATABASE_URL=postgres://roadpulse:roadpulse@localhost:5433/roadpulse
 ./target/release/simulator backfill --drivers 150 --days 14   # history
 ./target/release/simulator live --drivers 300                 # real-time
+./target/release/simulator scenario ../scenarios/umat-shooters.json   # one route test
 
 cd ../web && npm install && npm run dev                       # http://localhost:5173
 cd ../backend && cargo test                                   # unit tests
@@ -131,6 +133,9 @@ The app should batch fixes (one every 2–3 s, upload every ~30 s), mark the las
 | `GET /v1/discovered/{id}` | A discovered road |
 | `GET /v1/live?bbox=w,s,e,n` | Live speeds in a viewport |
 | `WS /v1/live/ws` | Send `{"bbox":[w,s,e,n]}`, receive arrays of `{id, kmh, n, ts}` |
+| `POST /v1/routes/compare` | Compare routes with crowdsourced data (below) |
+
+`/v1/routes/compare` takes `{"routes":[{"name":"a","coordinates":[[lon,lat],...]}], "vehicle":1, "hour":8, "days":30}` (`vehicle` 0 = all, `hour` optional). For each route it returns the length, an ETA from observed speeds at that hour (falling back to all hours, then the road-class speed), how much of the route has data (`data_coverage`), and how many trips drove it, split by vehicle type.
 
 Vector tiles (Martin, port 3000): `/sections/{z}/{x}/{y}`, `/discovered/{z}/{x}/{y}`.
 
@@ -140,6 +145,12 @@ Vector tiles (Martin, port 3000): `/sections/{z}/{x}/{y}`, `/discovered/{z}/{x}/
 |---|---|
 | `GET /v1/partner/roads?bbox=w,s,e,n&min_trips=1` | GeoJSON road sections with stats and live speed |
 | `GET /v1/partner/discovered?bbox=w,s,e,n` | GeoJSON roads missing from the map |
+
+## Route test: UMaT to Shooters, Tarkwa
+
+Google sends cars 3.5 km south through Nsuta Junction. Locals drive 2.0 km past the UMaT gate and down Tamso Estate Road. Google uses that road only in two-wheeler mode. `scenarios/umat-shooters.json` simulates 14 days of drivers (55% cars, 45% motorbikes; 85% of car drivers take the local road). `/v1/routes/compare` then picks the local route from the data: about 7 min against 10 min at 8 am, with 437 car trips on it and 96 on Google's route. All of these figures come from the simulation, not from real drivers.
+
+![UMaT to Shooters](docs/umat-shooters.png)
 
 ## Capacity (measured here)
 
