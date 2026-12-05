@@ -86,7 +86,7 @@ services:
     build: { context: ., dockerfile: backend/Dockerfile, args: { BIN: api } }
     environment: { <<: *backend-env, BIND: "0.0.0.0:8081", PARTNER_API_KEYS: "${PARTNER_API_KEYS:-}" }
     ports: ["8081:8081"]
-    depends_on: { db: { condition: service_healthy }, nats: { condition: service_started }, valkey: { condition: service_started } }
+    depends_on: { db: { condition: service_healthy }, nats: { condition: service_started }, valkey: { condition: service_started }, valhalla: { condition: service_started } }
 
   web:
     build: ./web

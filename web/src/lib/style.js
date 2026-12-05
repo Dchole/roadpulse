@@ -89,6 +89,28 @@ export function addLayers(map, mode) {
   // Put our roads under the basemap's labels.
   const firstLabel = map.getStyle().layers.find((l) => l.type === 'symbol')?.id;
 
+  // Highlight for a picked road or street: dark outline and white halo drawn under the road's own
+  // colour, so its traffic or condition still shows.
+  map.addLayer(
+    {
+      id: 'selected-casing',
+      type: 'line',
+      source: 'selected',
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: { 'line-color': '#0f172a', 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 7, 16, 19], 'line-opacity': 0.9 },
+    },
+    firstLabel,
+  );
+  map.addLayer(
+    {
+      id: 'selected',
+      type: 'line',
+      source: 'selected',
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: { 'line-color': '#ffffff', 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 4, 16, 13] },
+    },
+    firstLabel,
+  );
   map.addLayer(
     {
       id: 'sections-glow',
@@ -132,20 +154,6 @@ export function addLayers(map, mode) {
     },
     firstLabel,
   );
-  map.addLayer({
-    id: 'selected-casing',
-    type: 'line',
-    source: 'selected',
-    layout: { 'line-cap': 'round', 'line-join': 'round' },
-    paint: { 'line-color': '#0f172a', 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 7, 16, 18], 'line-opacity': 0.85 },
-  });
-  map.addLayer({
-    id: 'selected',
-    type: 'line',
-    source: 'selected',
-    layout: { 'line-cap': 'round', 'line-join': 'round' },
-    paint: { 'line-color': '#ffffff', 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 3, 16, 8] },
-  });
   // Wide invisible lines make thin roads easy to tap on a phone.
   for (const src of ['sections', 'discovered']) {
     map.addLayer({
@@ -158,11 +166,12 @@ export function addLayers(map, mode) {
   }
 }
 
-export function setMode(map, mode) {
+/** Colour roads by traffic, condition or usage. `dimmed` fades them behind directions. */
+export function setMode(map, mode, dimmed = false) {
   map.setPaintProperty('sections', 'line-color', colorFor(mode));
-  map.setPaintProperty('sections', 'line-opacity', opacityFor(mode));
+  map.setPaintProperty('sections', 'line-opacity', dimmed ? ['*', 0.3, opacityFor(mode)] : opacityFor(mode));
   map.setPaintProperty('sections', 'line-width', widthFor(mode));
-  map.setLayoutProperty('sections-glow', 'visibility', mode === 'traffic' ? 'visible' : 'none');
+  map.setLayoutProperty('sections-glow', 'visibility', mode === 'traffic' && !dimmed ? 'visible' : 'none');
 }
 
 /** Re-fetch tiles so newly mapped roads and updated stats appear. */

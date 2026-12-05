@@ -76,11 +76,39 @@ button.icon { border: 0; background: #f1f5f9; width: 28px; height: 28px; border-
 .foot { margin-top: 12px; }
 .mobile-only { display: none; }
 
+/* Search and directions */
+.searchrow { display: flex; gap: 8px; margin-top: 12px; }
+.dirbtn {
+  display: inline-flex; align-items: center; gap: 6px; border: 0; border-radius: 11px; padding: 0 12px;
+  background: #2563eb; color: #fff; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; flex: none;
+}
+.dirbtn:hover { background: #1d4ed8; }
+.actions { display: flex; gap: 8px; margin-top: 14px; }
+button.primary {
+  font: inherit; font-size: 13px; font-weight: 600; padding: 8px 12px; border-radius: 9px; border: 0;
+  background: #2563eb; color: #fff; cursor: pointer;
+}
+button.primary:hover { background: #1d4ed8; }
+.detail.compact { width: 300px; }
+.place-pin {
+  width: 26px; height: 26px; border-radius: 50% 50% 50% 0; transform: rotate(-45deg); background: #dc2626;
+  border: 3px solid #fff; box-shadow: 0 3px 10px rgba(15, 23, 42, 0.35); margin-bottom: 6px;
+}
+.dir-pin {
+  width: 18px; height: 18px; border-radius: 50%; border: 3px solid #fff; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.4); cursor: grab;
+}
+.dir-pin.from { background: var(--accent); }
+.dir-pin.to { background: var(--ink); border-radius: 5px; }
+
 @media (max-width: 720px) {
   .main { left: 8px; right: 8px; top: 8px; width: auto; max-height: 55%; }
   .main.collapsed .body { display: none; }
   .detail { left: 8px; right: 8px; top: auto; bottom: 8px; width: auto; max-height: 60%; }
   .mobile-only { display: block; }
+  .dirbtn span { display: none; }
+  .brand p { display: none; }
+  .dirbtn { padding: 0 11px; }
+  .detail.compact { width: auto; }
   .stats { grid-template-columns: 1fr 1fr 1fr; }
   .stat b { font-size: 15px; }
 }

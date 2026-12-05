@@ -3,7 +3,13 @@ const BASE = import.meta.env.VITE_API_BASE ?? '/api';
 
 async function get(path) {
   const r = await fetch(`${BASE}${path}`);
-  if (!r.ok) throw new Error(`${r.status} ${path}`);
+  if (!r.ok) {
+    let msg = `${r.status} ${path}`;
+    try {
+      msg = (await r.json()).error ?? msg;
+    } catch {}
+    throw new Error(msg);
+  }
   return r.json();
 }
 
@@ -12,7 +18,14 @@ export const api = {
   section: (id) => get(`/v1/sections/${id}`),
   discovered: (id) => get(`/v1/discovered/${id}`),
   live: (b) => get(`/v1/live?bbox=${b.map((v) => v.toFixed(5)).join(',')}`),
+  search: (q, near) => get(`/v1/search?q=${encodeURIComponent(q)}${near ? `&near=${pt(near)}` : ''}`),
+  street: (id) => get(`/v1/streets/${id}`),
+  reverse: (p) => get(`/v1/reverse?at=${pt(p)}`),
+  directions: (from, to, vehicle, hour) =>
+    get(`/v1/directions?from=${pt(from)}&to=${pt(to)}&vehicle=${vehicle}${hour == null ? '' : `&hour=${hour}`}`),
 };
+
+const pt = (p) => `${p[0].toFixed(6)},${p[1].toFixed(6)}`;
 
 /** Websocket that streams live speed updates for the current viewport, reconnecting as needed. */
 export function liveSocket(onUpdates) {

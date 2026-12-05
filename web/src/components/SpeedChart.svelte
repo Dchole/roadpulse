@@ -6,7 +6,7 @@
 
   const W = 288, H = 84, PAD = 14;
   let byHour = $derived(Object.fromEntries(profile.map((p) => [p.hour, p])));
-  let max = $derived(Math.max(ref, ...profile.map((p) => p.avg_kmh), 10));
+  let max = $derived(Math.max(ref * 1.2, ...profile.map((p) => p.avg_kmh), 10));
   let refY = $derived(H - PAD - (ref / max) * (H - PAD - 6));
 </script>
 

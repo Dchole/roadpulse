@@ -1,6 +1,9 @@
 //! Imports Ghana's drivable road network from an OpenStreetMap .pbf extract into
 //! `road_sections`, splitting every way into ~100 m sections.
 //!
+//! Also loads named places (towns, villages, suburbs) and points of interest (schools,
+//! markets, stations, ...) into `places`, then rebuilds the search index (`rebuild_search()`).
+//!
 //! Usage: importer <ghana-latest.osm.pbf> [roadpulse-learned.osm.pbf ...]
 //! Extra files (e.g. roads learned from contributors) are loaded on top of the first; their
 //! ways may use nodes from any file. Re-running replaces the network; stats for sections that
@@ -25,6 +28,62 @@ struct Way {
     refs: Vec<i64>,
 }
 
+/// A named place or point of interest. Ways (e.g. a campus outline) are placed at the
+/// average of their nodes once coordinates are known.
+struct Place {
+    id: i64, // osm id * 2 (+1 for ways), so node and way ids cannot clash
+    name: String,
+    alt: Option<String>,
+    kind: String,
+    rank: i16,
+    at: Option<(f64, f64)>,
+    refs: Vec<i64>,
+}
+
+/// What kind of place this is and how important (1 = city ... 6 = point of interest).
+fn place_kind(tags: &HashMap<&str, &str>) -> Option<(String, i16)> {
+    if let Some(p) = tags.get("place") {
+        let rank = match *p {
+            "city" => 1,
+            "town" => 2,
+            "suburb" | "village" => 3,
+            "quarter" | "neighbourhood" => 4,
+            "hamlet" | "locality" | "isolated_dwelling" => 5,
+            _ => return None,
+        };
+        return Some((p.to_string(), rank));
+    }
+    const SKIP: &[&str] = &["bench", "waste_basket", "waste_disposal", "parking_space", "vending_machine", "yes", "no"];
+    for key in ["amenity", "shop", "tourism", "leisure", "office", "healthcare", "historic", "aeroway", "railway", "public_transport", "craft", "man_made", "building"] {
+        if let Some(v) = tags.get(key) {
+            if SKIP.contains(v) && key != "building" {
+                continue;
+            }
+            let ok = match key {
+                "railway" => matches!(*v, "station" | "halt"),
+                "aeroway" => matches!(*v, "aerodrome" | "terminal"),
+                "public_transport" => *v == "station",
+                "man_made" => matches!(*v, "tower" | "water_tower" | "lighthouse"),
+                _ => true,
+            };
+            if ok {
+                let kind = if key == "building" && *v == "yes" { "building".to_string() } else { v.to_string() };
+                return Some((kind, 6));
+            }
+        }
+    }
+    None
+}
+
+fn alt_names(tags: &HashMap<&str, &str>) -> Option<String> {
+    let alts: Vec<&str> = ["short_name", "alt_name", "official_name", "old_name", "name:en", "loc_name"]
+        .iter()
+        .filter_map(|k| tags.get(k).copied())
+        .filter(|v| Some(v) != tags.get("name"))
+        .collect();
+    (!alts.is_empty()).then(|| alts.join(";"))
+}
+
 /// Escape a value for PostgreSQL COPY text format.
 fn copy_escape(s: &str, out: &mut String) {
     for c in s.chars() {
@@ -45,44 +104,74 @@ async fn main() -> Result<()> {
     anyhow::ensure!(!paths.is_empty(), "usage: importer <file.osm.pbf> [more.osm.pbf ...]");
     let t0 = Instant::now();
 
-    // Pass 1: drivable ways.
+    // Pass 1: drivable ways, named places and points of interest.
     let mut ways: Vec<Way> = Vec::new();
+    let mut places: Vec<Place> = Vec::new();
     for path in &paths {
-    let mut part: Vec<Way> = ElementReader::from_path(path).with_context(|| format!("opening {path}"))?.par_map_reduce(
-        |el| match el {
-            Element::Way(w) => {
-                let tags: HashMap<&str, &str> = w.tags().collect();
-                if !is_drivable(&tags) {
-                    return vec![];
+        let (mut wp, mut pp) = ElementReader::from_path(path).with_context(|| format!("opening {path}"))?.par_map_reduce(
+            |el| {
+                let mut out: (Vec<Way>, Vec<Place>) = (vec![], vec![]);
+                let named = |tags: &HashMap<&str, &str>, id: i64, at: Option<(f64, f64)>, refs: Vec<i64>| {
+                    let name = tags.get("name")?.trim();
+                    if name.is_empty() {
+                        return None;
+                    }
+                    let (kind, rank) = place_kind(tags)?;
+                    Some(Place { id, name: name.to_string(), alt: alt_names(tags), kind, rank, at, refs })
+                };
+                match el {
+                    Element::Way(w) => {
+                        let tags: HashMap<&str, &str> = w.tags().collect();
+                        if is_drivable(&tags) {
+                            let refs: Vec<i64> = w.refs().collect();
+                            if refs.len() >= 2 {
+                                out.0.push(Way {
+                                    id: w.id(),
+                                    highway: tags["highway"].to_string(),
+                                    name: tags.get("name").map(|s| s.to_string()),
+                                    surface: tags.get("surface").map(|s| s.to_string()),
+                                    oneway: matches!(tags.get("oneway"), Some(&"yes") | Some(&"1"))
+                                        || matches!(tags.get("junction"), Some(&"roundabout")),
+                                    refs,
+                                });
+                            }
+                        } else if !tags.contains_key("highway") {
+                            if let Some(p) = named(&tags, w.id() * 2 + 1, None, w.refs().collect()) {
+                                out.1.push(p);
+                            }
+                        }
+                    }
+                    Element::DenseNode(n) => {
+                        let tags: HashMap<&str, &str> = n.tags().collect();
+                        if let Some(p) = named(&tags, n.id() * 2, Some((n.lon(), n.lat())), vec![]) {
+                            out.1.push(p);
+                        }
+                    }
+                    Element::Node(n) => {
+                        let tags: HashMap<&str, &str> = n.tags().collect();
+                        if let Some(p) = named(&tags, n.id() * 2, Some((n.lon(), n.lat())), vec![]) {
+                            out.1.push(p);
+                        }
+                    }
+                    _ => {}
                 }
-                let refs: Vec<i64> = w.refs().collect();
-                if refs.len() < 2 {
-                    return vec![];
-                }
-                vec![Way {
-                    id: w.id(),
-                    highway: tags["highway"].to_string(),
-                    name: tags.get("name").map(|s| s.to_string()),
-                    surface: tags.get("surface").map(|s| s.to_string()),
-                    oneway: matches!(tags.get("oneway"), Some(&"yes") | Some(&"1"))
-                        || matches!(tags.get("junction"), Some(&"roundabout")),
-                    refs,
-                }]
-            }
-            _ => vec![],
-        },
-        Vec::new,
-        |mut a, mut b| {
-            a.append(&mut b);
-            a
-        },
-    )?;
-    ways.append(&mut part);
+                out
+            },
+            || (Vec::new(), Vec::new()),
+            |mut a, mut b| {
+                a.0.append(&mut b.0);
+                a.1.append(&mut b.1);
+                a
+            },
+        )?;
+        ways.append(&mut wp);
+        places.append(&mut pp);
     }
-    info!(ways = ways.len(), secs = t0.elapsed().as_secs(), "drivable ways read");
+    info!(ways = ways.len(), places = places.len(), secs = t0.elapsed().as_secs(), "drivable ways and places read");
 
     // Pass 2: coordinates of the nodes those ways use.
-    let needed: HashSet<i64> = ways.iter().flat_map(|w| w.refs.iter().copied()).collect();
+    let needed: HashSet<i64> =
+        ways.iter().flat_map(|w| w.refs.iter().copied()).chain(places.iter().flat_map(|p| p.refs.iter().copied())).collect();
     let needed = &needed;
     let mut coords: HashMap<i64, (f64, f64)> = HashMap::new();
     for path in &paths {
@@ -109,6 +198,32 @@ async fn main() -> Result<()> {
     coords.extend(part);
     }
     info!(nodes = coords.len(), secs = t0.elapsed().as_secs(), "node coordinates read");
+
+    // Places drawn as areas sit at the average of their nodes.
+    let mut place_buf = String::new();
+    let mut n_places = 0usize;
+    for p in &mut places {
+        if p.at.is_none() {
+            let pts: Vec<(f64, f64)> = p.refs.iter().filter_map(|r| coords.get(r).copied()).collect();
+            if pts.is_empty() {
+                continue;
+            }
+            let n = pts.len() as f64;
+            p.at = Some((pts.iter().map(|c| c.0).sum::<f64>() / n, pts.iter().map(|c| c.1).sum::<f64>() / n));
+        }
+        let (lon, lat) = p.at.unwrap();
+        let _ = write!(place_buf, "{}\t", p.id);
+        copy_escape(&p.name, &mut place_buf);
+        place_buf.push('\t');
+        match &p.alt {
+            Some(a) => copy_escape(a, &mut place_buf),
+            None => place_buf.push_str("\\N"),
+        }
+        place_buf.push('\t');
+        copy_escape(&p.kind, &mut place_buf);
+        let _ = writeln!(place_buf, "\t{}\tSRID=4326;POINT({lon:.7} {lat:.7})", p.rank);
+        n_places += 1;
+    }
 
     // Build COPY payload.
     let mut buf = String::with_capacity(512 * 1024 * 1024);
@@ -175,8 +290,17 @@ async fn main() -> Result<()> {
     )
     .execute(&mut *tx)
     .await?;
+
+    sqlx::query("TRUNCATE places").execute(&mut *tx).await?;
+    let mut copy = tx.copy_in_raw("COPY places (id, name, alt, kind, rank, geom) FROM STDIN").await?;
+    for chunk in place_buf.as_bytes().chunks(8 * 1024 * 1024) {
+        copy.send(chunk).await?;
+    }
+    copy.finish().await?;
     tx.commit().await?;
     sqlx::query("ANALYZE road_sections").execute(&pool).await?;
+    info!(places = n_places, secs = t0.elapsed().as_secs(), "roads and places loaded; rebuilding search index");
+    sqlx::query("SELECT rebuild_search()").execute(&pool).await?;
     info!(sections, secs = t0.elapsed().as_secs(), "import complete");
     Ok(())
 }

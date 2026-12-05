@@ -7,6 +7,7 @@ Crowdsourced, live road intelligence for Ghana. Drivers opt in to share trips; R
 - **How busy** each road is (trips per day / week / month)
 - **Road condition** from the phone's accelerometer (smooth / some bumps / very rough), and **why a road is slow**: traffic (fine when quiet) or the road itself (slow even when clear)
 - **Roads missing from the map**: paths several different drivers have used that aren't on any map
+- **Search and directions**: find any street, town or place, see what drivers measured along a whole street, and get routes timed with live and usual speeds (car or motorbike, now or at a chosen hour)
 
 No driver is ever shown on the map. Only the state of the roads.
 
@@ -15,6 +16,10 @@ No driver is ever shown on the map. Only the state of the roads.
 | Road section details | Road not on the map |
 |---|---|
 | ![Section details](docs/section-details.png) | ![Discovered road](docs/discovered-road.png) |
+
+| Search a street | Directions with traffic |
+|---|---|
+| ![Street search](docs/street-search.png) | ![Directions](docs/directions.png) |
 
 ## Architecture
 
@@ -41,7 +46,7 @@ Driver app ──protobuf batches (gzip)──► ingest (Rust/Axum) ──► N
 | API | `backend/crates/api` | Public endpoints for the website, live WebSocket, partner API |
 | Simulator | `backend/crates/simulator` | Fake drivers in 14 Ghanaian cities with rush hours, congestion hotspots, rough roads, passenger pickups and unmapped shortcuts |
 | Database | `db/migrations` | Schema, Timescale hypertable + hourly rollup, stats and discovery jobs, tile functions |
-| Website | `web/` | Live map, three colour modes, road details with speed-by-hour chart |
+| Website | `web/` | Live map, three colour modes, road details with speed-by-hour chart, search, street details, directions |
 
 ### How the data is processed
 
@@ -53,6 +58,9 @@ Driver app ──protobuf batches (gzip)──► ingest (Rust/Axum) ──► N
 6. **Stats** (every minute, only for changed sections): trips 24 h/7 d/30 d, typical speed, clear-road speed (85th percentile), night speed, roughness, condition, and slow cause. There's also an hour-of-week profile over 8 weeks.
 7. **Discovered roads.** Off-road stretches of 150 m or more at vehicle speed become fragments. Shorter ones (down to 30 m) are kept when they leave one known road and join a different one, and the router's own way between those two points is at least 2.5× longer: that is a missing link, not GPS drift. Fragments that overlap by 60% or more within 25 m are merged. Once 3 different devices have driven one, it is marked **confirmed**.
 8. **Learned network.** `scripts/update-learned-network.sh` writes confirmed roads into an overlay map file (`data/valhalla/roadpulse-learned.osm.pbf`), with their ends attached to the nearest OSM junction node. Valhalla and the importer load it on top of the Ghana extract, so routing uses those roads and their speeds are measured like any other road. Run it nightly; restart the processor afterwards.
+
+9. **Search.** The importer also loads named towns, villages, suburbs and places (schools, markets, stations, fuel, ...) from OpenStreetMap. Named road sections are grouped into streets (same name, within ~300 m of each other). One search table with trigram matching answers typed searches in a few milliseconds, tolerates typos, and ranks results by match, importance and distance from the map centre.
+10. **Directions.** Valhalla proposes up to three routes, using learned roads too. Each is re-timed section by section: live speed if drivers passed in the last 15 minutes, else the usual speed at that hour for that vehicle type, else the road-class speed. Routes are ordered by that time. Slow stretches are drawn in traffic colours.
 
 Ghana is on GMT all year, so UTC hours are local hours.
 
@@ -83,11 +91,13 @@ Re-run the importer whenever you want fresh OpenStreetMap roads. Stats for secti
 
 ### Development (services run natively)
 
+The database runs the files in `db/migrations` on its first start. On an existing database, apply new ones with `docker compose exec -T db psql -U roadpulse -d roadpulse < db/migrations/NNN_name.sql`.
+
 ```bash
 docker compose up -d db nats valkey valhalla martin
 cd backend
 cargo build --release
-./target/release/importer ../data/ghana-latest.osm.pbf
+./target/release/importer ../data/ghana-latest.osm.pbf   # roads, places, search index (~2 min)
 MAX_FIX_AGE_HOURS=400 ./target/release/ingest &      # accept old timestamps for backfill
 ./target/release/processor &
 PARTNER_API_KEYS=dev-key ./target/release/api &
@@ -135,6 +145,10 @@ The app should batch fixes (one every 2–3 s, upload every ~30 s), mark the las
 | `GET /v1/discovered/{id}` | A discovered road |
 | `GET /v1/live?bbox=w,s,e,n` | Live speeds in a viewport |
 | `WS /v1/live/ws` | Send `{"bbox":[w,s,e,n]}`, receive arrays of `{id, kmh, n, ts}` |
+| `GET /v1/search?q=...&near=lon,lat` | Streets, towns and places by name, nearest first among equals |
+| `GET /v1/streets/{id}` | A whole street: geometry, live and usual speed, condition by length, today's hourly profile |
+| `GET /v1/reverse?at=lon,lat` | Nearest named street and area (labels a point picked on the map) |
+| `GET /v1/directions?from=lon,lat&to=lon,lat&vehicle=car\|motorbike&hour=8` | Up to 3 routes with ETA from drivers' speeds, traffic pieces and turn-by-turn steps. Without `hour`: leave now, with live traffic |
 | `POST /v1/routes/compare` | Compare routes with crowdsourced data (below) |
 
 `/v1/routes/compare` takes `{"routes":[{"name":"a","coordinates":[[lon,lat],...]}], "vehicle":1, "hour":8, "days":30}` (`vehicle` 0 = all, `hour` optional). For each route it returns the length, an ETA from observed speeds at that hour (falling back to all hours, then the road-class speed), how much of the route has data (`data_coverage`), and how many trips drove it, split by vehicle type.
@@ -150,7 +164,7 @@ Vector tiles (Martin, port 3000): `/sections/{z}/{x}/{y}`, `/discovered/{z}/{x}/
 
 ## Route test: UMaT to Shooters, Tarkwa
 
-Google sends cars 3.5 km south through Nsuta Junction. Locals drive 2.0 km past the UMaT gate and down Tamso Estate Road. Google uses that road only in two-wheeler mode. `scenarios/umat-shooters.json` simulates 14 days of drivers (55% cars, 45% motorbikes; 85% of car drivers take the local road). `/v1/routes/compare` then picks the local route from the data: about 7 min against 10 min at 8 am, with 437 car trips on it and 96 on Google's route. All of these figures come from the simulation, not from real drivers.
+Google sends cars 3.5 km south through Nsuta Junction. Locals drive 2.0 km past the UMaT gate and down Tamso Estate Road. Google uses that road only in two-wheeler mode. `scenarios/umat-shooters.json` simulates 14 days of drivers (55% cars, 45% motorbikes; 85% of car drivers take the local road). `/v1/routes/compare` then picks the local route from the data: about 7.5 min against 9.6 min at 8 am, with 461 car trips on it and 96 on Google's route. Directions from UMaT Library Road to Shooters choose the same road. All of these figures come from the simulation, not from real drivers.
 
 ![UMaT to Shooters](docs/umat-shooters.png)
 
@@ -163,6 +177,7 @@ On a 4-core machine running everything at once, the processor handled about 7,00
 - **Android driver app** (Kotlin): opt-in trip sharing, foreground location service, accelerometer roughness, offline buffering, protobuf upload
 - Partner key management (keys are an env var for now), usage metering, rate limiting on ingest
 - Self-hosted Ghana basemap (PMTiles) instead of OpenFreeMap
+- Search: places drawn as OSM multipolygon relations (some campuses and large sites) aren't indexed yet; road reference numbers (N1, N6) aren't searchable
 - Admin/moderation tools for discovered roads (before they reach routing), and export of confirmed roads to OpenStreetMap
 - Learned-network update without routing downtime (build tiles on a second Valhalla, then switch)
 - Deployment: TLS, backups, monitoring

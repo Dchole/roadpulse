@@ -48,6 +48,7 @@ dependencies = [
  "chrono",
  "futures",
  "redis",
+ "reqwest",
  "rp-common",
  "serde",
  "serde_json",

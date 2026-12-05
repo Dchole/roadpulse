@@ -6,6 +6,12 @@
 //!   GET  /v1/discovered/{id}           one discovered road
 //!   GET  /v1/live?bbox=w,s,e,n         live speeds in a viewport
 //!   GET  /v1/live/ws                   websocket; send {"bbox":[w,s,e,n]}, receive live updates
+//!   GET  /v1/search?q=...&near=lon,lat streets, towns and places by name
+//!   GET  /v1/streets/{id}              one street: geometry, speeds and condition along it
+//!   GET  /v1/reverse?at=lon,lat        nearest named street and area, to label a picked point
+//!   GET  /v1/directions?from=lon,lat&to=lon,lat&vehicle=car|motorbike[&hour=8]
+//!                                      routes timed with live and learned speeds
+//!   POST /v1/routes/compare            time given routes with learned speeds
 //!
 //! Partner (X-API-Key header):
 //!   GET  /v1/partner/roads?bbox=w,s,e,n&min_trips=1    GeoJSON road sections with stats + live
@@ -34,11 +40,16 @@ use tokio::sync::broadcast;
 use tower_http::{compression::CompressionLayer, cors::CorsLayer};
 use tracing::{info, warn};
 
+mod directions;
+mod search;
+
 struct AppState {
     pool: PgPool,
     valkey: ConnectionManager,
     live_tx: broadcast::Sender<Arc<Vec<LiveUpdate>>>,
     partner_keys: HashSet<String>,
+    http: reqwest::Client,
+    valhalla: String,
 }
 
 type St = State<Arc<AppState>>;
@@ -437,70 +448,23 @@ async fn compare_routes(State(st): St, Json(req): Json<CompareReq>) -> ApiResult
         if r.coordinates.len() < 2 || r.coordinates.len() > 5000 {
             return Err(ApiError(StatusCode::BAD_REQUEST, "each route needs 2 to 5000 points".into()));
         }
-        let geojson = json!({ "type": "LineString", "coordinates": r.coordinates }).to_string();
-        // Sections the route runs along (60%+ of the section within 12 m of the route), in route order,
-        // with learned speeds for this vehicle type: at this hour (+-1 h), else any hour, else road class.
-        let rows = sqlx::query(
-            "WITH r AS (SELECT ST_SetSRID(ST_GeomFromGeoJSON($1), 4326) AS g),
-             secs AS (
-                SELECT s.id, s.length_m, s.expected_kmh, s.name,
-                       ST_LineLocatePoint(r.g, ST_LineInterpolatePoint(s.geom, 0.5)) AS pos
-                FROM road_sections s, r
-                WHERE ST_DWithin(s.geom, r.g, 0.00015)
-                  AND ST_Length(ST_Intersection(s.geom, ST_Buffer(r.g::geography, 12)::geometry)::geography) >= 0.6 * s.length_m
-             ),
-             obs AS (
-                SELECT o.section_id, o.trip_key, o.vehicle, o.speed_kmh, extract(hour FROM o.time)::int AS h
-                FROM section_obs o JOIN secs ON secs.id = o.section_id
-                WHERE o.time > now() - make_interval(days => $2)
-             )
-             SELECT secs.id, secs.length_m, secs.expected_kmh, secs.name, secs.pos,
-                    (SELECT avg(speed_kmh) FROM obs WHERE obs.section_id = secs.id AND ($3 = 0 OR vehicle = $3)
-                        AND least(abs(h - $4), 24 - abs(h - $4)) <= 1)::real AS hour_kmh,
-                    (SELECT avg(speed_kmh) FROM obs WHERE obs.section_id = secs.id AND ($3 = 0 OR vehicle = $3))::real AS any_kmh,
-                    (SELECT count(*) FROM obs WHERE obs.section_id = secs.id)::int AS n
-             FROM secs ORDER BY secs.pos",
-        )
-        .bind(&geojson)
-        .bind(days)
-        .bind(req.vehicle)
-        .bind(hour)
-        .fetch_all(&st.pool)
-        .await?;
-
-        let length_m: f64 = sqlx::query_scalar("SELECT ST_Length(ST_SetSRID(ST_GeomFromGeoJSON($1), 4326)::geography)")
-            .bind(&geojson)
-            .fetch_one(&st.pool)
-            .await?;
-
-        let (mut secs_time, mut secs_len, mut data_len) = (0.0f64, 0.0f64, 0.0f64);
-        let mut ids = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let len = row.get::<f32, _>("length_m") as f64;
-            let learned = row.get::<Option<f32>, _>("hour_kmh").or(row.get::<Option<f32>, _>("any_kmh"));
-            let kmh = learned.unwrap_or(row.get::<f32, _>("expected_kmh")).max(3.0) as f64;
-            if learned.is_some() {
-                data_len += len;
-            }
-            secs_len += len;
-            secs_time += len / (kmh / 3.6);
-            ids.push(row.get::<i64, _>("id"));
-        }
+        let length_m = directions::line_length_m(&r.coordinates);
+        let rows = directions::route_sections(&st.pool, &r.coordinates, days, req.vehicle, hour, false).await?;
+        let secs_len: f64 = rows.iter().map(|s| s.length_m).sum();
+        let data_len: f64 = rows.iter().filter(|s| s.learned_kmh().is_some()).map(|s| s.length_m).sum();
+        let ids: Vec<i64> = rows.iter().map(|s| s.id).collect();
         // The first and last 300 m of every trip are dropped for privacy, so a trip "took this route"
         // if it covered 60% of the route's middle (or of the whole route, if it is short).
+        // Very short sections (junction stubs) rarely get a reading of their own.
         let middle: Vec<i64> = rows
             .iter()
-            .filter(|row| {
-                let at = row.get::<f64, _>("pos") * length_m;
-                // Very short sections (junction stubs) rarely get a reading of their own.
-                row.get::<f32, _>("length_m") >= 50.0 && (length_m < 1200.0 || (at > 300.0 && at < length_m - 300.0))
+            .filter(|s| {
+                let at = s.pos * length_m;
+                s.length_m >= 50.0 && (length_m < 1200.0 || (at > 300.0 && at < length_m - 300.0))
             })
-            .map(|row| row.get::<i64, _>("id"))
+            .map(|s| s.id)
             .collect();
-
-        // Parts of the route not matched to a section (e.g. car parks) at the route's average speed.
-        let avg_ms = if secs_time > 0.0 { secs_len / secs_time } else { 30.0 / 3.6 };
-        let eta_s = secs_time + (length_m - secs_len).max(0.0) / avg_ms;
+        let eta_s = directions::eta_s(length_m, &rows, |s| s.learned_kmh().unwrap_or(s.expected_kmh));
 
         let trips = sqlx::query(
             "WITH t AS (
@@ -539,9 +503,13 @@ async fn compare_routes(State(st): St, Json(req): Json<CompareReq>) -> ApiResult
 #[tokio::main]
 async fn main() -> Result<()> {
     rp_common::init_tracing();
+    // JIT compilation adds ~0.8 s to spatial queries the planner thinks are costly; they run in
+    // tens of milliseconds without it.
+    let db_opts: sqlx::postgres::PgConnectOptions =
+        env_or("DATABASE_URL", "postgres://roadpulse:roadpulse@localhost:5433/roadpulse").parse()?;
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(32)
-        .connect(&env_or("DATABASE_URL", "postgres://roadpulse:roadpulse@localhost:5433/roadpulse"))
+        .connect_with(db_opts.options([("jit", "off")]))
         .await?;
     let valkey = ConnectionManager::new(redis::Client::open(env_or("VALKEY_URL", "redis://localhost:6379"))?).await?;
     let nc = async_nats::ConnectOptions::new()
@@ -566,7 +534,9 @@ async fn main() -> Result<()> {
         }
     });
 
-    let state = Arc::new(AppState { pool, valkey, live_tx, partner_keys });
+    let http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(20)).build()?;
+    let valhalla = env_or("VALHALLA_URL", "http://localhost:8002").trim_end_matches('/').to_string();
+    let state = Arc::new(AppState { pool, valkey, live_tx, partner_keys, http, valhalla });
     let partner = Router::new()
         .route("/roads", get(partner_roads))
         .route("/discovered", get(partner_discovered))
@@ -579,6 +549,10 @@ async fn main() -> Result<()> {
         .route("/v1/live", get(live))
         .route("/v1/live/ws", get(live_ws))
         .route("/v1/routes/compare", axum::routing::post(compare_routes))
+        .route("/v1/search", get(search::search))
+        .route("/v1/streets/{id}", get(search::street))
+        .route("/v1/reverse", get(search::reverse))
+        .route("/v1/directions", get(directions::directions))
         .nest("/v1/partner", partner)
         .layer(CompressionLayer::new())
         .layer(CorsLayer::permissive())
