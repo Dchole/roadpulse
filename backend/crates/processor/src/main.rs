@@ -188,6 +188,7 @@ async fn handle(ctx: &Ctx, trips: &mut HashMap<String, trip::TripState>, batch: 
         out.fragments.extend(fin.fragments);
         trips.remove(&batch.trip_id);
     }
+    keep_real_connectors(&ctx.matcher, &mut out.fragments).await;
     // The trip state has already advanced, so retry the write here rather than
     // redelivering the batch (a redelivered batch would be seen as old and skipped).
     let mut delay = Duration::from_millis(100);
@@ -203,6 +204,26 @@ async fn handle(ctx: &Ctx, trips: &mut HashMap<String, trip::TripState>, batch: 
         }
     }
     unreachable!()
+}
+
+/// A short off-road stretch between two different roads is a missing link only if the known
+/// network's own way between its ends is much longer. Otherwise it is GPS noise at a junction.
+async fn keep_real_connectors(m: &matcher::Matcher, fragments: &mut Vec<trip::Fragment>) {
+    let mut keep = Vec::with_capacity(fragments.len());
+    for f in fragments.drain(..) {
+        if !f.connector {
+            keep.push(f);
+            continue;
+        }
+        let (a, b) = (f.coords[0], f.coords[f.coords.len() - 1]);
+        match m.network_distance(a, b).await {
+            Ok(Some(d)) if d >= (2.5 * f.length_m).max(f.length_m + 150.0) => keep.push(f),
+            Ok(None) => keep.push(f), // no connection at all: certainly missing
+            Ok(Some(_)) => {}
+            Err(e) => warn!(error = %e, "connector check failed; dropping fragment"),
+        }
+    }
+    *fragments = keep;
 }
 
 async fn match_with_retry(m: &matcher::Matcher, window: &[rp_proto::AbsFix]) -> Result<Vec<matcher::Matched>> {

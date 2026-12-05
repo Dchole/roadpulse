@@ -5,6 +5,7 @@
 //!
 //!   simulator live     [--drivers 150]               real-time uploads, as the app would
 //!   simulator backfill [--drivers 150] [--days 14]   history with past timestamps, as fast as possible
+//!   simulator scenario <file.json> [--days 14] [--skip-recent 0]   one route test (see scenario.rs)
 //!
 //! Env: INGEST_URL, VALHALLA_URL, DATABASE_URL (to place shortcuts away from mapped roads), SIM_SEED.
 
@@ -459,7 +460,8 @@ async fn main() -> Result<()> {
     let http = reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?;
     if mode == "scenario" {
         let file = args.get(2).context("usage: simulator scenario <file.json> [--days N]")?;
-        return scenario::run(&http, &ingest, &valhalla, file, days, seed).await;
+        let skip: i64 = arg(&args, "--skip-recent").and_then(|v| v.parse().ok()).unwrap_or(0);
+        return scenario::run(&http, &ingest, &valhalla, file, days, skip, seed).await;
     }
     let pool = match std::env::var("DATABASE_URL") {
         Ok(url) => Some(sqlx::postgres::PgPoolOptions::new().max_connections(4).connect(&url).await?),

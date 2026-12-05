@@ -1,0 +1,54 @@
+// Subset of the OpenStreetMap PBF format (fileformat.proto + osmformat.proto, public domain)
+// needed to write nodes and ways. https://wiki.openstreetmap.org/wiki/PBF_Format
+syntax = "proto2";
+package osmpbf;
+
+message Blob {
+  optional bytes raw = 1;
+  optional int32 raw_size = 2;
+  optional bytes zlib_data = 3;
+}
+
+message BlobHeader {
+  required string type = 1;
+  optional bytes indexdata = 2;
+  required int32 datasize = 3;
+}
+
+message HeaderBlock {
+  repeated string required_features = 4;
+  repeated string optional_features = 5;
+  optional string writingprogram = 16;
+  optional string source = 17;
+}
+
+message StringTable {
+  repeated bytes s = 1;
+}
+
+message PrimitiveBlock {
+  required StringTable stringtable = 1;
+  repeated PrimitiveGroup primitivegroup = 2;
+  optional int32 granularity = 17 [default = 100];
+  optional int64 lat_offset = 19 [default = 0];
+  optional int64 lon_offset = 20 [default = 0];
+}
+
+message PrimitiveGroup {
+  optional DenseNodes dense = 2;
+  repeated Way ways = 3;
+}
+
+message DenseNodes {
+  repeated sint64 id = 1 [packed = true];   // delta coded
+  repeated sint64 lat = 8 [packed = true];  // delta coded
+  repeated sint64 lon = 9 [packed = true];  // delta coded
+  repeated int32 keys_vals = 10 [packed = true];
+}
+
+message Way {
+  required int64 id = 1;
+  repeated uint32 keys = 2 [packed = true];
+  repeated uint32 vals = 3 [packed = true];
+  repeated sint64 refs = 8 [packed = true]; // delta coded
+}

@@ -1,0 +1,19 @@
+[package]
+name = "learned-network"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+rp-common.workspace = true
+anyhow.workspace = true
+flate2.workspace = true
+osmpbf.workspace = true
+prost.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[build-dependencies]
+prost-build.workspace = true
+protox.workspace = true

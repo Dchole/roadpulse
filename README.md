@@ -51,7 +51,8 @@ Driver app ──protobuf batches (gzip)──► ingest (Rust/Axum) ──► N
 4. **Speeds.** Per section and trip, space-mean speed (distance / time), using GPS Doppler speed where available. A stop of more than 90 s (waiting for a passenger, parked) is removed, because it isn't traffic. Short stops (lights, jams) are kept.
 5. **Live.** Each section's live speed averages every trip in the last 15 minutes (Valkey, atomic Lua script) and is pushed to websites over WebSocket.
 6. **Stats** (every minute, only for changed sections): trips 24 h/7 d/30 d, typical speed, clear-road speed (85th percentile), night speed, roughness, condition, and slow cause. There's also an hour-of-week profile over 8 weeks.
-7. **Discovered roads.** Off-road stretches of 150 m or more at vehicle speed become fragments. Fragments that overlap by 60% or more within 25 m are merged. Once 3 different devices have driven one, it is marked **confirmed**.
+7. **Discovered roads.** Off-road stretches of 150 m or more at vehicle speed become fragments. Shorter ones (down to 30 m) are kept when they leave one known road and join a different one, and the router's own way between those two points is at least 2.5× longer: that is a missing link, not GPS drift. Fragments that overlap by 60% or more within 25 m are merged. Once 3 different devices have driven one, it is marked **confirmed**.
+8. **Learned network.** `scripts/update-learned-network.sh` writes confirmed roads into an overlay map file (`data/valhalla/roadpulse-learned.osm.pbf`), with their ends attached to the nearest OSM junction node. Valhalla and the importer load it on top of the Ghana extract, so routing uses those roads and their speeds are measured like any other road. Run it nightly; restart the processor afterwards.
 
 Ghana is on GMT all year, so UTC hours are local hours.
 
@@ -96,6 +97,7 @@ export DATABASE_URL=postgres://roadpulse:roadpulse@localhost:5433/roadpulse
 ./target/release/simulator backfill --drivers 150 --days 14   # history
 ./target/release/simulator live --drivers 300                 # real-time
 ./target/release/simulator scenario ../scenarios/umat-shooters.json   # one route test
+../scripts/update-learned-network.sh                          # add confirmed roads to routing
 
 cd ../web && npm install && npm run dev                       # http://localhost:5173
 cd ../backend && cargo test                                   # unit tests
@@ -161,7 +163,8 @@ On a 4-core machine running everything at once, the processor handled about 7,00
 - **Android driver app** (Kotlin): opt-in trip sharing, foreground location service, accelerometer roughness, offline buffering, protobuf upload
 - Partner key management (keys are an env var for now), usage metering, rate limiting on ingest
 - Self-hosted Ghana basemap (PMTiles) instead of OpenFreeMap
-- Admin/moderation tools for discovered roads, and export of confirmed roads to OpenStreetMap
+- Admin/moderation tools for discovered roads (before they reach routing), and export of confirmed roads to OpenStreetMap
+- Learned-network update without routing downtime (build tiles on a second Valhalla, then switch)
 - Deployment: TLS, backups, monitoring
 
 ## Data sources and licences

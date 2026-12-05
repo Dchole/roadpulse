@@ -39,14 +39,15 @@ services:
     ports: ["6379:6379"]
 
   valhalla:
-    # Builds routing/map-matching tiles from data/valhalla/*.osm.pbf on first start.
+    # Builds routing/map-matching tiles from data/valhalla/*.osm.pbf on first start. Roads learned
+    # from contributors are added by scripts/update-learned-network.sh.
     image: ghcr.io/valhalla/valhalla-scripted:latest
     environment:
       serve_tiles: "True"
       build_admins: "True"
       build_time_zones: "False"
       build_elevation: "False"
-      use_tiles_ignore_pbf: "True"
+      use_tiles_ignore_pbf: "True"   # rebuilds are done by scripts/update-learned-network.sh
       server_threads: "4"
     volumes: [./data/valhalla:/custom_files]
     ports: ["8002:8002"]

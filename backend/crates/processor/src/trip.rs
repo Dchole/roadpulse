@@ -37,6 +37,9 @@ pub struct Fragment {
     pub length_m: f64,
     pub avg_kmh: f32,
     pub roughness: Option<f32>,
+    /// Short stretch that leaves one known road and joins a different one. Kept only if the
+    /// road network's own way between its ends is much longer (checked against the router).
+    pub connector: bool,
 }
 
 #[derive(Debug, Default)]
@@ -62,6 +65,13 @@ struct SectionAcc {
     dwell_added: f64,
 }
 
+/// Off-road stretches shorter than this are usually GPS drift...
+const MIN_FRAGMENT_M: f64 = 150.0;
+/// ...unless they join two different known roads (a short missing link between streets).
+const MIN_CONNECTOR_M: f64 = 30.0;
+/// Off-road points closer than this to the previous one are jitter, not movement.
+const MIN_STEP_M: f64 = 5.0;
+
 #[derive(Debug, Clone, Copy)]
 struct OffPt {
     lon: f64,
@@ -83,6 +93,8 @@ pub struct TripState {
     last: Option<(AbsFix, Matched)>,
     open: Option<SectionAcc>,
     offroad: Vec<OffPt>,
+    /// Known road the current off-road stretch left from.
+    offroad_from: Option<i64>,
     dwell_s: f64,
 }
 
@@ -99,6 +111,7 @@ impl TripState {
             last: None,
             open: None,
             offroad: Vec::new(),
+            offroad_from: None,
             dwell_s: 0.0,
         }
     }
@@ -187,13 +200,16 @@ impl TripState {
             if self.offroad.is_empty() {
                 // Anchor the fragment where it left the known road.
                 self.offroad.push(OffPt { lon: ma.lon, lat: ma.lat, t_ms: a.t_ms, rough: a.roughness });
+                self.offroad_from = ma.way_id;
             }
-            if !parked {
+            // Standing still (junction, pickup) makes GPS jitter that would add fake length.
+            let moved = self.offroad.last().is_none_or(|p| haversine(p.lat, p.lon, b.lat, b.lon) >= MIN_STEP_M);
+            if !parked && moved {
                 self.offroad.push(OffPt { lon: b.lon, lat: b.lat, t_ms: b.t_ms, rough: b.roughness });
             }
             return;
         }
-        self.close_offroad(Some(OffPt { lon: mb.lon, lat: mb.lat, t_ms: b.t_ms, rough: b.roughness }), out);
+        self.close_offroad(Some((OffPt { lon: mb.lon, lat: mb.lat, t_ms: b.t_ms, rough: b.roughness }, mb.way_id)), out);
 
         let Some(section) = mb.way_id.and_then(|w| index.lookup(w, mb.lon, mb.lat)) else {
             self.close_section(out);
@@ -252,15 +268,20 @@ impl TripState {
         });
     }
 
-    fn close_offroad(&mut self, rejoin: Option<OffPt>, out: &mut Outputs) {
+    fn close_offroad(&mut self, rejoin: Option<(OffPt, Option<i64>)>, out: &mut Outputs) {
         if self.offroad.is_empty() {
             return;
         }
         let mut pts = std::mem::take(&mut self.offroad);
-        if let Some(p) = rejoin {
+        let from = self.offroad_from.take();
+        let mut to = None;
+        if let Some((p, w)) = rejoin {
             pts.push(p);
+            to = w;
         }
-        if pts.len() < 4 {
+        // Left one known road and joined a different one: possibly a short missing link.
+        let connector = matches!((from, to), (Some(a), Some(b)) if a != b);
+        if pts.len() < if connector { 3 } else { 4 } {
             return;
         }
         let coords: Vec<(f64, f64)> = pts.iter().map(|p| (p.lon, p.lat)).collect();
@@ -268,7 +289,8 @@ impl TripState {
         let secs = (pts[pts.len() - 1].t_ms - pts[0].t_ms) as f64 / 1000.0;
         let avg_ms = if secs > 0.0 { length_m / secs } else { 0.0 };
         // Must be a real stretch of driving, not walking around a compound.
-        if length_m < 150.0 || avg_ms < 2.0 {
+        let min_len = if connector { MIN_CONNECTOR_M } else { MIN_FRAGMENT_M };
+        if length_m < min_len || avg_ms < 2.0 {
             return;
         }
         let r: Vec<f32> = pts.iter().filter_map(|p| p.rough).collect();
@@ -278,6 +300,7 @@ impl TripState {
             length_m,
             avg_kmh: (avg_ms * 3.6) as f32,
             roughness: (!r.is_empty()).then(|| r.iter().sum::<f32>() / r.len() as f32),
+            connector: connector && length_m < MIN_FRAGMENT_M,
         });
     }
 
@@ -415,6 +438,43 @@ mod tests {
         let f = &out.fragments[0];
         assert!(f.length_m > 350.0 && f.length_m < 450.0, "{}", f.length_m);
         assert!((f.avg_kmh - 20.0).abs() < 3.0, "{}", f.avg_kmh);
+    }
+
+    #[test]
+    fn short_link_between_two_roads_is_a_connector() {
+        let (idx, _) = road();
+        let mut t = TripState::new(1, 2, 0);
+        let on = drive(-1.769, 30.0, 10, 0);
+        let last = *on.last().unwrap();
+        // 80 m north across an unmapped link at ~20 km/h, then onto a different road.
+        let off: Vec<AbsFix> = (1..=14)
+            .map(|i| AbsFix { t_ms: last.t_ms + i * 1000, lat: last.lat + i as f64 * 5.6 / 111_320.0, ..last })
+            .collect();
+        let end = *off.last().unwrap();
+        let other: Vec<AbsFix> = (1..=10)
+            .map(|i| AbsFix { t_ms: end.t_ms + i * 1000, lat: end.lat + 0.0001, lon: end.lon + i as f64 * 8.0 / 111_320.0, ..end })
+            .collect();
+        let mut fixes = on.clone();
+        fixes.extend(off.iter().copied());
+        fixes.extend(other.iter().copied());
+        let mut m = on_road(&on);
+        m.extend(off.iter().map(|f| Matched { lon: f.lon, lat: f.lat, way_id: None }));
+        m.extend(other.iter().map(|f| Matched { lon: f.lon, lat: f.lat, way_id: Some(999) }));
+        let out = t.process(&fixes, &m, false, &idx);
+        assert_eq!(out.fragments.len(), 1, "short link was dropped");
+        assert!(out.fragments[0].connector);
+
+        // The same short excursion returning to the same road is drift, not a link.
+        let mut t = TripState::new(1, 3, 0);
+        let mut m = on_road(&on);
+        m.extend(off.iter().map(|f| Matched { lon: f.lon, lat: f.lat, way_id: None }));
+        let back: Vec<AbsFix> = other.iter().map(|f| AbsFix { lat: on[0].lat, ..*f }).collect();
+        let mut fixes = on.clone();
+        fixes.extend(off.iter().copied());
+        fixes.extend(back.iter().copied());
+        m.extend(on_road(&back));
+        let out = t.process(&fixes, &m, false, &idx);
+        assert!(out.fragments.is_empty());
     }
 
     #[test]

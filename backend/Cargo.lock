@@ -1207,6 +1207,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "learned-network"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "flate2",
+ "osmpbf",
+ "prost",
+ "prost-build",
+ "protox",
+ "rp-common",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"

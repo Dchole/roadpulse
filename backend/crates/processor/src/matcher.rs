@@ -39,6 +39,7 @@ struct MPoint {
 pub struct Matcher {
     http: reqwest::Client,
     url: String,
+    route_url: String,
 }
 
 /// Points snapped further than this from where the phone said it was are treated as off-road.
@@ -53,6 +54,7 @@ impl Matcher {
                 .build()
                 .expect("http client"),
             url: format!("{}/trace_attributes", base.trim_end_matches('/')),
+            route_url: format!("{}/route", base.trim_end_matches('/')),
         }
     }
 
@@ -103,5 +105,21 @@ impl Matcher {
                 }
             })
             .collect())
+    }
+
+    /// Driving distance in metres between two (lon, lat) points on the known road network,
+    /// or None if the network has no way between them.
+    pub async fn network_distance(&self, a: (f64, f64), b: (f64, f64)) -> Result<Option<f64>> {
+        let body = json!({
+            "locations": [{ "lat": a.1, "lon": a.0, "radius": 15 }, { "lat": b.1, "lon": b.0, "radius": 15 }],
+            "costing": "auto",
+            "directions_type": "none",
+        });
+        let resp = self.http.post(&self.route_url).json(&body).send().await?;
+        if resp.status().is_client_error() {
+            return Ok(None);
+        }
+        let v: serde_json::Value = resp.error_for_status()?.json().await?;
+        Ok(v["trip"]["summary"]["length"].as_f64().map(|km| km * 1000.0))
     }
 }

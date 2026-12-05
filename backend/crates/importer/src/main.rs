@@ -1,24 +1,20 @@
 //! Imports Ghana's drivable road network from an OpenStreetMap .pbf extract into
 //! `road_sections`, splitting every way into ~100 m sections.
 //!
-//! Usage: importer <path/to/ghana-latest.osm.pbf>
-//! Re-running replaces the network; stats for sections that still exist are kept.
+//! Usage: importer <ghana-latest.osm.pbf> [roadpulse-learned.osm.pbf ...]
+//! Extra files (e.g. roads learned from contributors) are loaded on top of the first; their
+//! ways may use nodes from any file. Re-running replaces the network; stats for sections that
+//! still exist are kept.
 
 use anyhow::{Context, Result};
 use osmpbf::{Element, ElementReader};
-use rp_common::{env_or, expected_kmh, geo};
+use rp_common::{env_or, expected_kmh, geo, osm::is_drivable};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::time::Instant;
 use tracing::info;
 
 const SECTION_M: f64 = 100.0;
-
-const DRIVABLE: &[&str] = &[
-    "motorway", "motorway_link", "trunk", "trunk_link", "primary", "primary_link",
-    "secondary", "secondary_link", "tertiary", "tertiary_link", "unclassified",
-    "residential", "living_street", "service", "track", "road",
-];
 
 struct Way {
     id: i64,
@@ -27,26 +23,6 @@ struct Way {
     surface: Option<String>,
     oneway: bool,
     refs: Vec<i64>,
-}
-
-fn is_drivable(tags: &HashMap<&str, &str>) -> bool {
-    let Some(hw) = tags.get("highway") else { return false };
-    if !DRIVABLE.contains(hw) {
-        return false;
-    }
-    if matches!(tags.get("area"), Some(&"yes")) {
-        return false;
-    }
-    if matches!(tags.get("access"), Some(&"no") | Some(&"private"))
-        || matches!(tags.get("motor_vehicle"), Some(&"no"))
-        || matches!(tags.get("motorcar"), Some(&"no"))
-    {
-        return false;
-    }
-    if *hw == "service" && matches!(tags.get("service"), Some(&"parking_aisle") | Some(&"driveway") | Some(&"drive-through")) {
-        return false;
-    }
-    true
 }
 
 /// Escape a value for PostgreSQL COPY text format.
@@ -65,11 +41,14 @@ fn copy_escape(s: &str, out: &mut String) {
 #[tokio::main]
 async fn main() -> Result<()> {
     rp_common::init_tracing();
-    let path = std::env::args().nth(1).context("usage: importer <file.osm.pbf>")?;
+    let paths: Vec<String> = std::env::args().skip(1).collect();
+    anyhow::ensure!(!paths.is_empty(), "usage: importer <file.osm.pbf> [more.osm.pbf ...]");
     let t0 = Instant::now();
 
     // Pass 1: drivable ways.
-    let ways: Vec<Way> = ElementReader::from_path(&path)?.par_map_reduce(
+    let mut ways: Vec<Way> = Vec::new();
+    for path in &paths {
+    let mut part: Vec<Way> = ElementReader::from_path(path).with_context(|| format!("opening {path}"))?.par_map_reduce(
         |el| match el {
             Element::Way(w) => {
                 let tags: HashMap<&str, &str> = w.tags().collect();
@@ -98,12 +77,16 @@ async fn main() -> Result<()> {
             a
         },
     )?;
+    ways.append(&mut part);
+    }
     info!(ways = ways.len(), secs = t0.elapsed().as_secs(), "drivable ways read");
 
     // Pass 2: coordinates of the nodes those ways use.
     let needed: HashSet<i64> = ways.iter().flat_map(|w| w.refs.iter().copied()).collect();
     let needed = &needed;
-    let coords: HashMap<i64, (f64, f64)> = ElementReader::from_path(&path)?.par_map_reduce(
+    let mut coords: HashMap<i64, (f64, f64)> = HashMap::new();
+    for path in &paths {
+    let part: HashMap<i64, (f64, f64)> = ElementReader::from_path(path)?.par_map_reduce(
         |el| {
             let mut m = HashMap::new();
             match el {
@@ -123,6 +106,8 @@ async fn main() -> Result<()> {
             a
         },
     )?;
+    coords.extend(part);
+    }
     info!(nodes = coords.len(), secs = t0.elapsed().as_secs(), "node coordinates read");
 
     // Build COPY payload.

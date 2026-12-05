@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod geo;
+pub mod osm;
 
 /// NATS subject prefix for raw telemetry. Full subject: `telemetry.raw.<shard>`.
 pub const SUBJECT_TELEMETRY: &str = "telemetry.raw";
