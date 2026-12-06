@@ -1,9 +1,14 @@
 listen_addresses: '0.0.0.0:3000'
-# Road data changes constantly, so tiles are not cached in Martin.
-cache_size_mb: 0
+# Caching (Martin 2.x syntax; 1.x's `cache_size_mb` is ignored with only a warning). Martin's default
+# top-level cache is kept for static data such as fonts, sprites and PMTiles; PostGIS tiles opt out below.
 postgres:
   connection_string: 'postgres://roadpulse:roadpulse@db:5432/roadpulse'
   auto_publish: false
+  # Road data changes constantly (live traffic, stats refreshed every minute), so tiles from these
+  # functions are never cached in Martin. This has to stay: Martin's tile cache key is
+  # source/z/x/y and ignores the website's `?v=<timestamp>` cache-buster, so cached tiles would
+  # stay stale until evicted.
+  cache: disable
   functions:
     sections:
       schema: public

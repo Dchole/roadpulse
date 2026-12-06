@@ -54,7 +54,8 @@ services:
 
   martin:
     # Vector tile server: road sections coloured by our stats, discovered roads.
-    image: ghcr.io/maplibre/martin:latest
+    # Pinned: Martin's config keys change between major versions, and unknown keys are only warned about.
+    image: ghcr.io/maplibre/martin:2.0.0
     command: ["--config", "/config/config.yaml"]
     environment:
       DATABASE_URL: postgres://roadpulse:roadpulse@db:5432/roadpulse
