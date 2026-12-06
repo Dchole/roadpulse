@@ -58,6 +58,7 @@ Driver app ──protobuf batches (gzip)──► ingest (Rust/Axum) ──► N
 | Database | `db/migrations` | Schema, Timescale hypertable, stats, discovery and reputation functions, tile functions |
 | Website | `web/` | Live map, three colour modes, road details with speed-by-hour chart, search, street details, directions |
 | Driver app | `android/` | Android (Kotlin, Compose): opt-in trip sharing, on-phone privacy trimming, road roughness, stop on walking off, vehicle check, offline queue, upload. See [android/README.md](android/README.md) |
+| Project site | `site/` | One-page site for drivers: what RoadPulse is, privacy, joining testing. Plain HTML, no build. See [site/README.md](site/README.md) |
 
 ### How the data is processed
 

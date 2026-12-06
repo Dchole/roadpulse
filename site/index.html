@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RoadPulse Ghana: help everyone know the roads</title>
+<meta name="description" content="RoadPulse turns drivers' phones into a live picture of Ghana's roads: which are slow, which are rough, and which aren't on any map yet. Never who is driving.">
+<meta property="og:title" content="RoadPulse Ghana">
+<meta property="og:description" content="Drivers' phones show which roads are slow, which are rough, and which aren't on any map yet. Never who is driving.">
+<meta property="og:image" content="img/map-accra.webp">
+<meta name="theme-color" content="#0f766e">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<style>
+:root {
+  --ink: #0f172a;
+  --muted: #475569;
+  --soft: #64748b;
+  --line: #e2e8f0;
+  --bg: #f8fafc;
+  --teal: #0f766e;
+  --teal-dark: #134e4a;
+  --teal-soft: #ccfbf1;
+  --green: #34d399;
+  --radius: 16px;
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  color: var(--ink);
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: #fff; }
+img { max-width: 100%; height: auto; display: block; }
+a { color: var(--teal); }
+h1, h2, h3 { line-height: 1.15; letter-spacing: -0.02em; margin: 0; }
+h1 { font-size: clamp(2.3rem, 6vw, 3.8rem); }
+h2 { font-size: clamp(1.7rem, 4vw, 2.4rem); }
+h3 { font-size: 1.15rem; letter-spacing: -0.01em; }
+p { margin: 0; }
+.wrap { max-width: 1120px; margin: 0 auto; padding: 0 20px; }
+.lead { font-size: clamp(1.1rem, 2.2vw, 1.3rem); color: var(--muted); }
+.kicker { font-size: 0.85rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--teal); margin-bottom: 10px; }
+.muted { color: var(--muted); }
+.small { font-size: 0.9rem; color: var(--soft); }
+
+/* Header */
+.top { position: sticky; top: 0; z-index: 10; background: rgba(255, 255, 255, 0.92); backdrop-filter: blur(10px); border-bottom: 1px solid var(--line); }
+.top .wrap { display: flex; align-items: center; justify-content: space-between; height: 64px; gap: 16px; }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 1.1rem; color: var(--ink); text-decoration: none; }
+.brand img { width: 32px; height: 32px; }
+.brand span { color: var(--soft); font-weight: 500; }
+nav { display: flex; align-items: center; gap: 24px; }
+nav a { color: var(--muted); text-decoration: none; font-size: 0.95rem; }
+nav a:hover { color: var(--ink); }
+@media (max-width: 760px) { nav a:not(.btn) { display: none; } }
+
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 12px 22px; border-radius: 999px; font-weight: 600; font-size: 1rem; text-decoration: none; border: 1.5px solid transparent; }
+.btn.primary { background: var(--teal); color: #fff; }
+.btn.primary:hover { background: var(--teal-dark); }
+.btn.secondary { border-color: var(--line); color: var(--ink); background: #fff; }
+.btn.secondary:hover { border-color: var(--soft); }
+nav .btn { padding: 8px 18px; font-size: 0.95rem; color: #fff; }
+
+/* Hero */
+.hero { background: linear-gradient(180deg, #f0fdfa 0%, #fff 100%); overflow: hidden; }
+.hero .wrap { display: grid; grid-template-columns: 1.05fr 1fr; gap: 48px; align-items: center; padding-top: 72px; padding-bottom: 72px; }
+.hero .lead { margin: 20px 0 32px; max-width: 34em; }
+.actions { display: flex; flex-wrap: wrap; gap: 12px; }
+.hero .small { margin-top: 18px; }
+.shots { position: relative; min-height: 420px; }
+.shots .map { position: absolute; top: 20px; left: 0; width: 125%; max-width: none; border-radius: var(--radius); box-shadow: 0 24px 60px rgba(15, 23, 42, 0.18); }
+.phone { position: relative; width: 220px; margin-left: auto; margin-right: 0; border: 8px solid var(--ink); border-radius: 34px; overflow: hidden; background: var(--ink); box-shadow: 0 30px 60px rgba(15, 23, 42, 0.3); }
+.phone img { border-radius: 26px; }
+.shots .phone { margin-top: 90px; margin-right: 10px; }
+@media (max-width: 860px) {
+  .hero .wrap { grid-template-columns: 1fr; padding-top: 48px; padding-bottom: 32px; gap: 32px; }
+  .shots { min-height: 0; }
+  .shots .map { position: static; width: 100%; }
+  .shots .phone { position: absolute; width: 130px; right: 0; bottom: -20px; margin: 0; border-width: 5px; border-radius: 22px; }
+  .shots .phone img { border-radius: 17px; }
+  .shots { padding-bottom: 50px; }
+}
+
+/* Sections */
+section { padding: 88px 0; }
+section.alt { background: var(--bg); }
+.head { max-width: 44em; margin-bottom: 44px; }
+.head .lead { margin-top: 14px; }
+
+/* Problem */
+.problems { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
+.problem { padding: 24px; border-radius: var(--radius); background: #fff; border: 1px solid var(--line); }
+.problem h3 { margin-bottom: 8px; }
+@media (max-width: 860px) { .problems { grid-template-columns: 1fr; } }
+
+/* Features */
+.features { display: grid; grid-template-columns: repeat(2, 1fr); gap: 28px; }
+.feature { background: #fff; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; display: flex; flex-direction: column; }
+.feature img { border-bottom: 1px solid var(--line); aspect-ratio: 14 / 9; object-fit: cover; object-position: left top; }
+.feature div { padding: 22px 24px 26px; }
+.feature h3 { margin-bottom: 8px; }
+.note { margin-top: 20px; }
+@media (max-width: 760px) { .features { grid-template-columns: 1fr; } }
+
+/* Steps */
+.how { display: grid; grid-template-columns: 1fr 280px; gap: 56px; align-items: center; }
+.steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 28px; counter-reset: step; }
+.steps li { display: grid; grid-template-columns: 44px 1fr; gap: 16px; counter-increment: step; }
+.steps li::before { content: counter(step); width: 44px; height: 44px; border-radius: 50%; background: var(--teal-soft); color: var(--teal-dark); font-weight: 700; display: grid; place-items: center; font-size: 1.1rem; }
+.steps h3 { margin: 8px 0 6px; }
+.how .phone { margin: 0 auto; width: 260px; }
+@media (max-width: 860px) { .how { grid-template-columns: 1fr; } .how .phone { width: 220px; } }
+
+/* Privacy */
+.privacy { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+.card { background: #fff; border: 1px solid var(--line); border-radius: var(--radius); padding: 26px 28px; }
+.card h3 { margin-bottom: 14px; }
+.card ul { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 12px; }
+.card li { position: relative; padding-left: 30px; }
+.card li::before { position: absolute; left: 0; top: 1px; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; }
+.yes li::before { content: '✓'; background: var(--teal-soft); color: var(--teal-dark); }
+.no li::before { content: '✕'; background: #fee2e2; color: #b91c1c; }
+.card.wide { grid-column: 1 / -1; }
+@media (max-width: 760px) { .privacy { grid-template-columns: 1fr; } }
+
+/* Trust */
+.trust { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
+.trust .card h3 { margin-bottom: 8px; }
+@media (max-width: 860px) { .trust { grid-template-columns: 1fr; } }
+
+/* Vehicles */
+.vehicles { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; }
+.vehicles span { padding: 9px 16px; border-radius: 999px; background: #fff; border: 1px solid var(--line); font-weight: 500; }
+
+/* Join */
+.join { background: var(--ink); color: #fff; border-radius: 24px; padding: 56px; display: grid; grid-template-columns: 1.3fr 1fr; gap: 40px; align-items: center; }
+.join .lead { color: #cbd5e1; margin-top: 14px; }
+.join ul { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 10px; color: #e2e8f0; }
+.join li::before { content: '•'; color: var(--green); font-weight: 700; margin-right: 10px; }
+.join .actions { margin-top: 28px; }
+.join .btn.primary { background: var(--green); color: var(--ink); }
+.join .btn.primary:hover { background: #6ee7b7; }
+@media (max-width: 860px) { .join { grid-template-columns: 1fr; padding: 36px 26px; } }
+
+/* FAQ */
+.faq { max-width: 780px; }
+details { border-bottom: 1px solid var(--line); padding: 18px 0; }
+summary { cursor: pointer; font-weight: 600; font-size: 1.08rem; list-style: none; display: flex; justify-content: space-between; gap: 16px; }
+summary::-webkit-details-marker { display: none; }
+summary::after { content: '+'; color: var(--teal); font-size: 1.4rem; line-height: 1; }
+details[open] summary::after { content: '–'; }
+details p { margin-top: 10px; color: var(--muted); }
+
+footer { border-top: 1px solid var(--line); padding: 36px 0 48px; }
+footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 16px; }
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="#"><img src="favicon.svg" alt="" width="32" height="32">RoadPulse <span>Ghana</span></a>
+    <nav>
+      <a href="#how">How it works</a>
+      <a href="#privacy">Privacy</a>
+      <a href="#faq">Questions</a>
+      <a class="btn primary" href="#join">Join testing</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="hero">
+    <div class="wrap">
+      <div>
+        <div class="kicker">For drivers in Ghana</div>
+        <h1>Help everyone know the roads.</h1>
+        <p class="lead">RoadPulse turns drivers' phones into a live picture of Ghana's roads: which are slow right now, which are rough, and which aren't on any map yet. It shows the roads, never the drivers.</p>
+        <div class="actions">
+          <a class="btn primary" href="#join">Join testing</a>
+          <a class="btn secondary" href="#how">How it works</a>
+        </div>
+        <p class="small">Free. Android 8 or newer. No account.</p>
+      </div>
+      <div class="shots">
+        <img class="map" src="img/map-accra.webp" width="1400" height="900" alt="Map of Accra with roads coloured by how fast traffic moves">
+        <div class="phone"><img src="img/android-recording.webp" width="540" height="1202" alt="The RoadPulse app sharing a trip"></div>
+      </div>
+    </div>
+  </div>
+
+  <section>
+    <div class="wrap">
+      <div class="head">
+        <div class="kicker">Why</div>
+        <h2>The map doesn't know what drivers know.</h2>
+        <p class="lead">Every driver learns which roads to avoid and which shortcuts work. That knowledge stays in their heads. RoadPulse puts it where everyone can use it.</p>
+      </div>
+      <div class="problems">
+        <div class="problem">
+          <h3>Is it traffic, or the road?</h3>
+          <p class="muted">A road can be slow because it's jammed, or because it's full of potholes. Maps don't tell you which, or whether it's the same at 6 am as at 5 pm.</p>
+        </div>
+        <div class="problem">
+          <h3>Roads that aren't on the map</h3>
+          <p class="muted">New estate roads and the links everyone uses are missing from maps, so directions send you the long way round.</p>
+        </div>
+        <div class="problem">
+          <h3>Directions that don't fit Ghana</h3>
+          <p class="muted">A trip takes a different time by car than by motorbike, and some paths only an okada can use. Directions should know that.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="alt">
+    <div class="wrap">
+      <div class="head">
+        <div class="kicker">What it shows</div>
+        <h2>Built from real trips on real roads.</h2>
+        <p class="lead">Each phone measures how fast it moves and how much it shakes. Put together across many drivers, that shows every road in a new way.</p>
+      </div>
+      <div class="features">
+        <div class="feature">
+          <img src="img/map-accra.webp" width="1400" height="900" loading="lazy" alt="Live traffic across Accra">
+          <div>
+            <h3>Live traffic on every road</h3>
+            <p class="muted">Each stretch of about 100 m is coloured by how fast traffic moves now compared with when the road is clear. Where no one is driving yet, you see the usual speed for that hour.</p>
+          </div>
+        </div>
+        <div class="feature">
+          <img src="img/section-details.webp" width="1400" height="900" loading="lazy" alt="Details for one stretch of J.J. Rawlings Avenue">
+          <div>
+            <h3>How rough the road is</h3>
+            <p class="muted">Bumps show up in the phone's motion, so each road gets a condition: smooth, some bumps, or very rough. You also see when it's usually busy, and whether a slow road is jammed or just bad.</p>
+          </div>
+        </div>
+        <div class="feature">
+          <img src="img/discovered-road.webp" width="1400" height="900" loading="lazy" alt="A road found by drivers that isn't on the map">
+          <div>
+            <h3>Roads missing from the map</h3>
+            <p class="muted">When several different drivers use a road that isn't on any map, it appears on RoadPulse. Roads only motorbikes and tricycles use are marked, so cars aren't sent down them.</p>
+          </div>
+        </div>
+        <div class="feature">
+          <img src="img/directions.webp" width="1400" height="875" loading="lazy" alt="Directions comparing two routes by travel time">
+          <div>
+            <h3>Directions timed by drivers</h3>
+            <p class="muted">Search any street or place and get routes timed with live and usual speeds, by car or by motorbike, now or for when you plan to leave.</p>
+          </div>
+        </div>
+      </div>
+      <p class="small note">Screens from a test with simulated drivers. The live map opens to everyone once enough real drivers are sharing.</p>
+    </div>
+  </section>
+
+  <section id="how">
+    <div class="wrap how">
+      <div>
+        <div class="head">
+          <div class="kicker">How it works</div>
+          <h2>Press Start, then just drive.</h2>
+        </div>
+        <ol class="steps">
+          <li><div><h3>Pick your vehicle and press Start</h3><p class="muted">Car, motorbike, tricycle, or van and truck. Sharing only happens after you press Start.</p></div></li>
+          <li><div><h3>Drive as you always do</h3><p class="muted">Keep the phone in a holder if you can: it measures bumps better. You'll see how far you've driven and how much you've shared.</p></div></li>
+          <li><div><h3>It stops by itself</h3><p class="muted">The trip ends when you press Stop, after 10 minutes parked, or when you walk away from the vehicle. Forgetting to stop doesn't share your walk home.</p></div></li>
+          <li><div><h3>Uploads when it suits you</h3><p class="muted">Trips upload in the background. Choose Wi-Fi only and they wait on the phone until you're connected.</p></div></li>
+        </ol>
+      </div>
+      <div class="phone"><img src="img/android-home.webp" width="540" height="1202" loading="lazy" alt="The RoadPulse app, ready to share a trip"></div>
+    </div>
+  </section>
+
+  <section id="privacy" class="alt">
+    <div class="wrap">
+      <div class="head">
+        <div class="kicker">Privacy</div>
+        <h2>It maps roads, not people.</h2>
+        <p class="lead">The map never shows where anyone went. Here is exactly what the app shares and what it never shares.</p>
+      </div>
+      <div class="privacy">
+        <div class="card yes">
+          <h3>Shared while you drive</h3>
+          <ul>
+            <li>Position and speed, once a second</li>
+            <li>How the phone shakes, to measure bumps and potholes</li>
+            <li>Your vehicle type</li>
+          </ul>
+        </div>
+        <div class="card no">
+          <h3>Never shared</h3>
+          <ul>
+            <li>Your name, number or contacts. There is no account.</li>
+            <li>Where you start and where you stop: the first and last 300 m of every trip stay on your phone.</li>
+            <li>Anything when you're not sharing.</li>
+          </ul>
+        </div>
+        <div class="card wide yes">
+          <h3>How it's used</h3>
+          <ul>
+            <li>The public map shows roads, never drivers or trips.</li>
+            <li>The speed on each stretch of road is the median across many drivers, so no single trip stands out.</li>
+            <li>You can start over with a new anonymous ID at any time. Your earlier trips can't be linked to it.</li>
+            <li>Later, companies such as ride-hailing apps will be able to buy the same road-level data: speeds and conditions per road, never trips or drivers.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <div class="head">
+        <div class="kicker">Data you can trust</div>
+        <h2>Wrong data gets caught.</h2>
+        <p class="lead">A map built by drivers is only useful if it's right. RoadPulse checks every trip before it counts.</p>
+      </div>
+      <div class="trust">
+        <div class="card">
+          <h3>Walking doesn't count</h3>
+          <p class="muted">If someone leaves sharing on and walks, the phone notices the footsteps and that stretch is dropped. A footpath never becomes a road.</p>
+        </div>
+        <div class="card">
+          <h3>The vehicle is checked</h3>
+          <p class="muted">A motorbike leans into corners and a car doesn't. If a trip doesn't move like the vehicle picked, the app asks the driver, and the server checks again.</p>
+        </div>
+        <div class="card">
+          <h3>Phones earn trust</h3>
+          <p class="muted">Phones whose trips agree with other drivers count fully. Phones whose trips keep disagreeing count less and less, until they're ignored.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="alt">
+    <div class="wrap">
+      <div class="head">
+        <div class="kicker">Who it's for</div>
+        <h2>Everyone who drives Ghana's roads.</h2>
+        <p class="lead">The more kinds of drivers share, the better the map gets for all of them. Every trip helps, short or long, city or village.</p>
+      </div>
+      <div class="vehicles">
+        <span>Taxi and ride-hailing drivers</span>
+        <span>Trotro drivers</span>
+        <span>Okada riders</span>
+        <span>Tricycle drivers</span>
+        <span>Truck and delivery drivers</span>
+        <span>Everyday commuters</span>
+      </div>
+    </div>
+  </section>
+
+  <section id="join">
+    <div class="wrap">
+      <div class="join">
+        <div>
+          <h2>Help us test RoadPulse.</h2>
+          <p class="lead">We're starting with a small group of Android drivers. Tell us what phone you have, what you drive and where, and we'll send you the app.</p>
+          <div class="actions">
+            <a class="btn primary" href="mailto:testers@example.com?subject=Join%20RoadPulse%20testing&amp;body=Phone%20model%3A%20%0AWhat%20I%20drive%20(car%2C%20taxi%2C%20trotro%2C%20okada%2C%20tricycle%2C%20truck)%3A%20%0AWhere%20I%20usually%20drive%3A%20%0A">Email us to join</a>
+          </div>
+        </div>
+        <ul>
+          <li>An Android phone, version 8 or newer</li>
+          <li>Location turned on while you share</li>
+          <li>A phone holder in the vehicle helps</li>
+          <li>Free, with no account to create</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section id="faq" class="alt">
+    <div class="wrap">
+      <div class="head">
+        <div class="kicker">Questions</div>
+        <h2>Common questions</h2>
+      </div>
+      <div class="faq">
+        <details>
+          <summary>Does it cost anything?</summary>
+          <p>No. The app is free and there's nothing to sign up for.</p>
+        </details>
+        <details>
+          <summary>Will it use up my mobile data?</summary>
+          <p>Trips are sent in small, compact batches. If you'd rather not use mobile data at all, turn on "Upload on Wi-Fi only" and trips wait on the phone until you're on Wi-Fi.</p>
+        </details>
+        <details>
+          <summary>Will it drain my battery?</summary>
+          <p>It uses GPS while you share, like a navigation app, and nothing when you don't. On long trips, keep the phone charging.</p>
+        </details>
+        <details>
+          <summary>Can anyone see where I've been?</summary>
+          <p>Not on the map: it shows roads, not drivers or trips, and speeds are combined across many drivers. What reaches RoadPulse is tied to an anonymous ID, not your name or number, and never includes where your trips start or end.</p>
+        </details>
+        <details>
+          <summary>Is there an iPhone app?</summary>
+          <p>Not yet. Testing starts on Android, where most phones in Ghana are.</p>
+        </details>
+        <details>
+          <summary>When can I see the live map?</summary>
+          <p>The map opens to everyone once enough drivers are sharing for it to be useful. Testers will see it first.</p>
+        </details>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <a class="brand" href="#"><img src="favicon.svg" alt="" width="32" height="32">RoadPulse <span>Ghana</span></a>
+    <p class="small">Map screens: road data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>, basemap by OpenFreeMap / OpenMapTiles.</p>
+  </div>
+</footer>
+
+</body>
+</html>
