@@ -8,6 +8,7 @@ Crowdsourced, live road intelligence for Ghana. Drivers opt in to share trips; R
 - **Road condition** from the phone's accelerometer (smooth / some bumps / very rough), and **why a road is slow**: traffic (fine when quiet) or the road itself (slow even when clear)
 - **Roads missing from the map**: paths several different drivers have used that aren't on any map
 - **Search and directions**: find any street, town or place, see what drivers measured along a whole street, and get routes timed with live and usual speeds (car or motorbike, now or at a chosen hour)
+- **Data you can trust**: walking with sharing left on is dropped, the vehicle type is checked against how the trip moves, and each phone counts by how often its trips agree with everyone else's ([how](#keeping-the-data-clean))
 
 No driver is ever shown on the map. Only the state of the roads.
 
@@ -21,13 +22,14 @@ No driver is ever shown on the map. Only the state of the roads.
 |---|---|
 | ![Street search](docs/street-search.png) | ![Directions](docs/directions.png) |
 
-| Driver app: consent | Ready to share | Sharing a trip |
-|---|---|---|
-| ![Consent](docs/android-consent.png) | ![Home](docs/android-home.png) | ![Recording](docs/android-recording.png) |
+Driver app:
 
-| Trip moves like a motorbike | Walked off with sharing on |
-|---|---|
-| ![Vehicle question](docs/android-vehicle-question.png) | ![Walked off](docs/android-walked-off.png) |
+<table>
+<tr><th>Consent</th><th>Ready to share</th><th>Sharing a trip</th></tr>
+<tr><td><img src="docs/android-consent.png" width="250" alt="Consent"></td><td><img src="docs/android-home.png" width="250" alt="Ready to share"></td><td><img src="docs/android-recording.png" width="250" alt="Sharing a trip"></td></tr>
+<tr><th>Trip moves like a motorbike</th><th>Walked off with sharing on</th><th></th></tr>
+<tr><td><img src="docs/android-vehicle-question.png" width="250" alt="Trip moves like a motorbike"></td><td><img src="docs/android-walked-off.png" width="250" alt="Walked off with sharing on"></td><td></td></tr>
+</table>
 
 ## Architecture
 
@@ -53,7 +55,7 @@ Driver app ──protobuf batches (gzip)──► ingest (Rust/Axum) ──► N
 | Processor | `backend/crates/processor` | Privacy trimming, map matching, per-section speeds, parking/pickup filtering, live state, off-road fragments, periodic stats |
 | API | `backend/crates/api` | Public endpoints for the website, live WebSocket, partner API |
 | Simulator | `backend/crates/simulator` | Fake drivers in 14 Ghanaian cities with rush hours, congestion hotspots, rough roads, passenger pickups and unmapped shortcuts |
-| Database | `db/migrations` | Schema, Timescale hypertable + hourly rollup, stats and discovery jobs, tile functions |
+| Database | `db/migrations` | Schema, Timescale hypertable, stats, discovery and reputation functions, tile functions |
 | Website | `web/` | Live map, three colour modes, road details with speed-by-hour chart, search, street details, directions |
 | Driver app | `android/` | Android (Kotlin, Compose): opt-in trip sharing, on-phone privacy trimming, road roughness, stop on walking off, vehicle check, offline queue, upload. See [android/README.md](android/README.md) |
 

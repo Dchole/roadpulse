@@ -1,5 +1,6 @@
 package gh.roadpulse.app.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -87,6 +88,8 @@ fun HomeScreen(ui: HomeUi, act: HomeActions) {
     Column(
         Modifier
             .fillMaxSize()
+            // Opaque, so the screen looks the same wherever it's drawn (screenshots too).
+            .background(MaterialTheme.colorScheme.background)
             .safeDrawingPadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 16.dp),

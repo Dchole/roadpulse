@@ -2,13 +2,12 @@
 
 Drivers press **Start sharing** and the phone records the trip. It shares how fast traffic moves and how rough the road is, and keeps where they start and stop to itself.
 
-| Consent | Ready | Sharing |
-|---|---|---|
-| ![](../docs/android-consent.png) | ![](../docs/android-home.png) | ![](../docs/android-recording.png) |
-
-| Wrong vehicle? | Walked off with sharing on |
-|---|---|
-| ![](../docs/android-vehicle-question.png) | ![](../docs/android-walked-off.png) |
+<table>
+<tr><th>Consent</th><th>Ready to share</th><th>Sharing a trip</th></tr>
+<tr><td><img src="../docs/android-consent.png" width="250" alt="Consent"></td><td><img src="../docs/android-home.png" width="250" alt="Ready to share"></td><td><img src="../docs/android-recording.png" width="250" alt="Sharing a trip"></td></tr>
+<tr><th>Trip moves like a motorbike</th><th>Walked off with sharing on</th><th></th></tr>
+<tr><td><img src="../docs/android-vehicle-question.png" width="250" alt="Trip moves like a motorbike"></td><td><img src="../docs/android-walked-off.png" width="250" alt="Walked off with sharing on"></td><td></td></tr>
+</table>
 
 ## What it does
 
