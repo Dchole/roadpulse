@@ -31,6 +31,10 @@ async fn run_once(pool: &PgPool, mut valkey: ConnectionManager, full: bool) -> a
     let result: anyhow::Result<()> = async {
         let sections: i32 = sqlx::query_scalar("SELECT refresh_section_stats($1)").bind(full).fetch_one(&mut *con).await?;
         let found: i32 = sqlx::query_scalar("SELECT discover_roads()").fetch_one(&mut *con).await?;
+        if full {
+            // Reputations of phones not seen for six months: forget them.
+            sqlx::query("DELETE FROM device_trust WHERE updated_at < now() - INTERVAL '180 days'").execute(&mut *con).await?;
+        }
 
         // Distinct contributors per day (HyperLogLog, no device list stored). Keys live 3 days.
         for back in 0..3 {

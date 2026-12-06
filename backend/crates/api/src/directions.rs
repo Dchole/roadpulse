@@ -81,7 +81,7 @@ pub async fn route_sections(
          obs AS (
             SELECT o.section_id, o.speed_kmh, extract(hour FROM o.time)::int AS h
             FROM section_obs o JOIN secs ON secs.id = o.section_id
-            WHERE o.time > now() - make_interval(days => $2) AND ($3 = 0 OR o.vehicle = $3)
+            WHERE o.time > now() - make_interval(days => $2) AND o.trusted AND ($3 = 0 OR o.vehicle = $3)
          ),
          agg AS (
             SELECT section_id,

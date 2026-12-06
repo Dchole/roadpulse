@@ -166,6 +166,8 @@ struct OffPt {
 #[derive(Debug)]
 pub struct TripState {
     pub device_key: i64,
+    /// The phone's reputation when the trip started.
+    pub standing: crate::reputation::Standing,
     pub vehicle: i16,
     pub trip_key: i64,
     /// wall-clock ms of the last batch, for expiry
@@ -203,6 +205,7 @@ impl TripState {
     pub fn new(device_key: i64, trip_key: i64, now_ms: i64) -> Self {
         Self {
             device_key,
+            standing: Default::default(),
             vehicle: 0,
             trip_key,
             last_batch_ms: now_ms,

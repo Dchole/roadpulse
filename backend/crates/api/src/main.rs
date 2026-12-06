@@ -198,8 +198,10 @@ async fn section(State(st): St, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
 
     // Last 24 hours, hour by hour.
     let recent: Vec<Value> = sqlx::query(
-        "SELECT bucket, avg_kmh, trips FROM section_hourly
-         WHERE section_id = $1 AND bucket > now() - INTERVAL '24 hours' ORDER BY bucket",
+        "SELECT date_trunc('hour', time) AS bucket, avg(speed_kmh)::real AS avg_kmh, count(*)::int AS trips
+         FROM section_obs
+         WHERE section_id = $1 AND time > now() - INTERVAL '24 hours' AND trusted
+         GROUP BY 1 ORDER BY 1",
     )
     .bind(id)
     .fetch_all(&st.pool)
@@ -507,7 +509,7 @@ async fn compare_routes(State(st): St, Json(req): Json<CompareReq>) -> ApiResult
         let trips = sqlx::query(
             "WITH t AS (
                 SELECT trip_key, max(vehicle) AS vehicle, count(DISTINCT section_id) AS hit
-                FROM section_obs WHERE section_id = ANY($1) AND time > now() - make_interval(days => $2)
+                FROM section_obs WHERE section_id = ANY($1) AND time > now() - make_interval(days => $2) AND trusted
                 GROUP BY trip_key)
              SELECT vehicle, count(*)::int AS n FROM t WHERE hit >= greatest(1, ceil(0.6 * $3)) GROUP BY vehicle",
         )

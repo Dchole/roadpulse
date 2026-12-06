@@ -155,6 +155,7 @@ pub async fn run(http: &reqwest::Client, ingest: &str, valhalla: &str, file: &st
             vehicle: vehicle_code(&mix.vehicle),
             city: 0,
             uses_shortcuts: false,
+            liar: false,
         }));
     }
     let empty = CityWorld { hotspots: vec![], rough: vec![], shortcuts: vec![] };

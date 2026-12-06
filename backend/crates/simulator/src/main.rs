@@ -283,6 +283,17 @@ pub(crate) struct Driver {
     pub(crate) city: usize,
     /// some drivers know shortcuts
     pub(crate) uses_shortcuts: bool,
+    /// sends fake trips (to test device reputation): every trip slowed down 4x, a made-up jam
+    pub(crate) liar: bool,
+}
+
+/// What a phone faking jams would send: the real path, but 4 times slower.
+fn fake_jam(fixes: &mut [AbsFix]) {
+    let Some(t0) = fixes.first().map(|f| f.t_ms) else { return };
+    for f in fixes.iter_mut() {
+        f.t_ms = t0 + (f.t_ms - t0) * 4;
+        f.speed = f.speed.map(|v| v / 4.0);
+    }
 }
 
 /// Simulate one trip, returning fixes every `interval_s` starting at `t0_ms`.
@@ -454,6 +465,8 @@ async fn main() -> Result<()> {
     let mode = args.get(1).cloned().unwrap_or_else(|| "live".into());
     let n_drivers: usize = arg(&args, "--drivers").and_then(|v| v.parse().ok()).unwrap_or(150);
     let days: i64 = arg(&args, "--days").and_then(|v| v.parse().ok()).unwrap_or(14);
+    // The first N drivers send fake jams (tests device reputation).
+    let liars: usize = arg(&args, "--liars").and_then(|v| v.parse().ok()).unwrap_or(0);
     let ingest = env_or("INGEST_URL", "http://localhost:8080");
     let valhalla = env_or("VALHALLA_URL", "http://localhost:8002");
     let seed: u64 = env_parse("SIM_SEED", 7);
@@ -479,9 +492,9 @@ async fn main() -> Result<()> {
     for i in 0..n_drivers {
         let device_id = format!("sim-{seed}-{i:05}-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
         let token = register(&http, &ingest, &device_id).await?;
-        drivers.push(Arc::new(Driver { device_id, token, vehicle: 1, city: pick_city(&mut rng), uses_shortcuts: rng.random_bool(0.35) }));
+        drivers.push(Arc::new(Driver { device_id, token, vehicle: 1, city: pick_city(&mut rng), uses_shortcuts: rng.random_bool(0.35), liar: i < liars }));
     }
-    info!(drivers = drivers.len(), mode, "drivers registered");
+    info!(drivers = drivers.len(), liars, mode, "drivers registered");
 
     match mode.as_str() {
         "backfill" => backfill(http, ingest, valhalla, world, drivers, days, seed).await,
@@ -527,7 +540,10 @@ async fn backfill(
                         continue;
                     }
                     let Ok(Some(legs)) = plan_trip(&mut rng, &http, &valhalla, &world, &d).await else { continue };
-                    let fixes = drive(&mut rng, &legs, &world.cities[d.city], t0, 3.0);
+                    let mut fixes = drive(&mut rng, &legs, &world.cities[d.city], t0, 3.0);
+                    if d.liar {
+                        fake_jam(&mut fixes);
+                    }
                     let trip_id = uuid::Uuid::new_v4().simple().to_string();
                     let chunks: Vec<_> = fixes.chunks(60).collect();
                     for (seq, c) in chunks.iter().enumerate() {
@@ -569,7 +585,10 @@ async fn live(
                     continue;
                 };
                 let t0 = Utc::now().timestamp_millis();
-                let fixes = drive(&mut rng, &legs, &world.cities[d.city], t0, 3.0);
+                let mut fixes = drive(&mut rng, &legs, &world.cities[d.city], t0, 3.0);
+                if d.liar {
+                    fake_jam(&mut fixes);
+                }
                 let trip_id = uuid::Uuid::new_v4().simple().to_string();
                 // Upload every ~30 s, the way the app does.
                 let chunks: Vec<_> = fixes.chunks(10).collect();

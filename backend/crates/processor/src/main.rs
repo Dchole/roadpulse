@@ -4,6 +4,7 @@
 mod index;
 mod jobs;
 mod matcher;
+mod reputation;
 mod store;
 mod trip;
 
@@ -147,7 +148,7 @@ async fn worker(ctx: Arc<Ctx>, mut rx: mpsc::Receiver<(jetstream::Message, Telem
                     if let Some(mut t) = trips.remove(&k) {
                         let mut out = t.finish();
                         out.vehicle = t.vehicle;
-                        match ctx.store.write(t.device_key, t.trip_key, false, now, &out).await {
+                        match ctx.store.write(t.device_key, t.trip_key, false, now, &out, t.standing).await {
                             Ok(jam) => {
                                 t.congested += jam.congested;
                                 t.filtering += jam.filtering;
@@ -171,6 +172,15 @@ async fn handle(ctx: &Ctx, trips: &mut HashMap<String, trip::TripState>, batch: 
         trip::TripState::new(anon_key(&ctx.salt, &batch.device_id), anon_key(&ctx.salt, &batch.trip_id), now)
     });
     state.last_batch_ms = now;
+    if new_trip {
+        state.standing = match ctx.store.standing(state.device_key).await {
+            Ok(s) => s,
+            Err(e) => {
+                warn!(error = %e, "reading device reputation failed; treating as new");
+                Default::default()
+            }
+        };
+    }
     if batch.vehicle != 0 {
         state.vehicle = batch.vehicle as i16;
     }
@@ -188,7 +198,7 @@ async fn handle(ctx: &Ctx, trips: &mut HashMap<String, trip::TripState>, batch: 
         let matched = match_with_retry(&ctx.matcher, &window).await?;
         out = state.process(&window, &matched, ctx_fix.is_some(), &ctx.store.index);
     }
-    let (dk, tk) = (state.device_key, state.trip_key);
+    let (dk, tk, standing) = (state.device_key, state.trip_key, state.standing);
     out.vehicle = state.vehicle;
     if batch.trip_end {
         let fin = state.finish();
@@ -200,7 +210,7 @@ async fn handle(ctx: &Ctx, trips: &mut HashMap<String, trip::TripState>, batch: 
     // redelivering the batch (a redelivered batch would be seen as old and skipped).
     let mut delay = Duration::from_millis(100);
     for attempt in 0..5 {
-        match ctx.store.write(dk, tk, new_trip && batch.seq == 0, day_ms, &out).await {
+        match ctx.store.write(dk, tk, new_trip && batch.seq == 0, day_ms, &out, standing).await {
             Ok(jam) => {
                 if let Some(state) = trips.get_mut(&batch.trip_id) {
                     state.congested += jam.congested;
@@ -224,9 +234,16 @@ async fn handle(ctx: &Ctx, trips: &mut HashMap<String, trip::TripState>, batch: 
     unreachable!()
 }
 
-/// The trip is over: check that it moved like the vehicle the driver chose.
+/// The trip is over: check that it moved like the vehicle the driver chose, and update the
+/// phone's reputation from how its readings compared with other trips.
 async fn close_trip(ctx: &Ctx, t: &trip::TripState) {
     let verdict = t.verdict();
+    let mismatch = matches!(verdict, trip::Verdict::Mismatch(_));
+    // Compared before unlabelling: with its own kind of vehicle, unless that's in doubt.
+    let evidence = match t.obs_span {
+        Some(span) => ctx.store.trip_evidence(t.trip_key, span, if mismatch { 0 } else { t.vehicle }).await,
+        None => Ok(Default::default()),
+    };
     if let trip::Verdict::Mismatch(reason) = verdict {
         info!(
             vehicle = t.vehicle, reason, lean = ?t.lean, congested = t.congested, filtering = t.filtering,
@@ -238,6 +255,22 @@ async fn close_trip(ctx: &Ctx, t: &trip::TripState) {
     }
     if t.walking_dropped > 0 {
         info!(sections = t.walking_dropped, "dropped readings taken on foot");
+    }
+    match evidence {
+        Ok(mut ev) => {
+            ev.vehicle_mismatch = mismatch;
+            match ctx.store.record_trip(t.device_key, &ev).await {
+                Ok((before, after)) => {
+                    if after.blocked && !before.blocked {
+                        info!(?ev, trust = ?after, "phone's trips keep disagreeing with others; ignoring it until they agree again");
+                    } else if before.blocked && !after.blocked {
+                        info!(trust = ?after, "phone agrees with others again; trusted again");
+                    }
+                }
+                Err(e) => warn!(error = %e, "updating device reputation failed"),
+            }
+        }
+        Err(e) => warn!(error = %e, "comparing trip with others failed"),
     }
 }
 
