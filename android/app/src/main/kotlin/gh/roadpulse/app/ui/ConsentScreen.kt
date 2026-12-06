@@ -57,7 +57,7 @@ fun ConsentScreen(onAgree: () -> Unit) {
         ))
         Section("How it's used", listOf(
             "The public map shows roads, never drivers or trips",
-            "Speeds are averaged per stretch of road across many drivers",
+            "Speeds per stretch of road are the median across many drivers",
             "Companies such as ride-hailing apps can buy the same road-level data",
         ))
         Spacer(Modifier.height(12.dp))
