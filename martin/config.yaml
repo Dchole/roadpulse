@@ -17,3 +17,8 @@ postgres:
       minzoom: 8
       maxzoom: 16
       bounds: [-3.4, 4.5, 1.4, 11.3]
+# Background map for Ghana (scripts/build-basemap.sh). Any .pmtiles file in /basemap is served
+# under its file name: basemap.pmtiles -> /basemap/{z}/{x}/{y}. Restart Martin after a rebuild.
+pmtiles:
+  paths:
+    - /basemap

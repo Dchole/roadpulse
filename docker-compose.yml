@@ -58,7 +58,7 @@ services:
     command: ["--config", "/config/config.yaml"]
     environment:
       DATABASE_URL: postgres://roadpulse:roadpulse@db:5432/roadpulse
-    volumes: [./martin:/config:ro]
+    volumes: [./martin:/config:ro, ./data/basemap:/basemap:ro]
     ports: ["3000:3000"]
     depends_on: { db: { condition: service_healthy } }
 
@@ -91,6 +91,8 @@ services:
   web:
     build: ./web
     ports: ["8088:80"]
+    # Fonts and icons for the background map (scripts/build-basemap.sh).
+    volumes: [./data/basemap/public:/usr/share/nginx/basemap:ro]
     depends_on: [api, martin]
 
 volumes:

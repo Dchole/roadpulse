@@ -40,7 +40,7 @@ Driver app ──protobuf batches (gzip)──► ingest (Rust/Axum) ──► N
                                                               │            │
                                            Valkey (live state)    PostgreSQL + PostGIS + TimescaleDB
                                                   │                         │
-                                       NATS live.sections            Martin (vector tiles)
+                                       NATS live.sections            Martin (vector tiles) ◄── Ghana basemap (PMTiles)
                                                   │                         │
                                      api (Rust/Axum, REST + WebSocket) ◄────┤
                                                   │                         │
@@ -55,6 +55,7 @@ Driver app ──protobuf batches (gzip)──► ingest (Rust/Axum) ──► N
 | Processor | `backend/crates/processor` | Privacy trimming, map matching, per-section speeds, parking/pickup filtering, live state, off-road fragments, periodic stats |
 | API | `backend/crates/api` | Public endpoints for the website, live WebSocket, partner API |
 | Simulator | `backend/crates/simulator` | Fake drivers in 14 Ghanaian cities with rush hours, congestion hotspots, rough roads, passenger pickups and unmapped shortcuts |
+| Basemap | `scripts/build-basemap.sh` | Builds Ghana's background map (streets, water, place names) as one 100 MB PMTiles file with Planetiler, plus its fonts and icons, so the website doesn't depend on an outside map service |
 | Database | `db/migrations` | Schema, Timescale hypertable, stats, discovery and reputation functions, tile functions |
 | Website | `web/` | Live map, three colour modes, road details with speed-by-hour chart, search, street details, directions |
 | Driver app | `android/` | Android (Kotlin, Compose): opt-in trip sharing, on-phone privacy trimming, road roughness, stop on walking off, vehicle check, offline queue, upload. See [android/README.md](android/README.md) |
@@ -90,7 +91,7 @@ Ghana is on GMT all year, so UTC hours are local hours.
 
 ## Running it
 
-Requirements: Docker. For development, also Rust (stable) and Node 22.
+Requirements: Docker and Java 21+ (for the basemap build). For development, also Rust (stable) and Node 22.
 
 ```bash
 # 1. Ghana road data (≈135 MB)
@@ -100,10 +101,14 @@ ln data/ghana-latest.osm.pbf data/valhalla/ghana-latest.osm.pbf
 # Valhalla needs this file; inside some networks it can't download it itself:
 curl -o data/valhalla/default_speeds.json https://raw.githubusercontent.com/OpenStreetMapSpeeds/schema/master/default_speeds.json
 
-# 2. Secrets
+# 2. Background map: tiles, fonts and icons in data/basemap (~3 min, 4 GB of memory; downloads
+#    ~1.3 GB of coastline and Natural Earth data the first time)
+scripts/build-basemap.sh
+
+# 3. Secrets
 cp .env.example .env   # then edit every value
 
-# 3. Start everything (first start builds Valhalla's routing graph, ~1 min)
+# 4. Start everything (first start builds Valhalla's routing graph, ~1 min)
 docker compose up -d db nats valkey valhalla
 docker compose run --rm importer        # load the road network
 docker compose up -d                    # ingest, processor, api, martin, web
@@ -111,14 +116,16 @@ docker compose up -d                    # ingest, processor, api, martin, web
 
 Open http://localhost:8088.
 
-Re-run the importer whenever you want fresh OpenStreetMap roads. Stats for sections that still exist are kept.
+Re-run the importer whenever you want fresh OpenStreetMap roads. Stats for sections that still exist are kept. Rebuild the basemap from the same fresh extract (monthly is plenty), then `docker compose restart martin`.
+
+The background map is served by RoadPulse itself: Martin serves the tiles from `data/basemap/basemap.pmtiles` at `/tiles/basemap/`, and nginx serves the fonts and icons from `data/basemap/public` at `/basemap/`. The style is OpenMapTiles' Positron, in `web/src/lib/basemap-style.json`. Map views don't send viewers' locations to any outside service. The tiles cover a box wider than Ghana so the sea and borders continue off-screen; roads and places outside Ghana aren't included.
 
 ### Development (services run natively)
 
 The database runs the files in `db/migrations` on its first start. On an existing database, apply new ones with `docker compose exec -T db psql -U roadpulse -d roadpulse < db/migrations/NNN_name.sql`.
 
 ```bash
-docker compose up -d db nats valkey valhalla martin
+docker compose up -d db nats valkey valhalla martin   # run scripts/build-basemap.sh first for the background map
 cd backend
 cargo build --release
 ./target/release/importer ../data/ghana-latest.osm.pbf   # roads, places, search index (~2 min)
@@ -147,7 +154,7 @@ cd ../backend && cargo test                                   # unit tests
 | `MAX_FIX_AGE_HOURS` | ingest | 24 | Oldest accepted GPS fix |
 | `WORKERS` | processor | 16 | Concurrent trip workers |
 | `JOB_INTERVAL_SECS` | processor | 60 | Stats / discovery job interval |
-| `VITE_BASEMAP_STYLE` | web build | OpenFreeMap Positron | Any MapLibre style URL |
+| `VITE_BASEMAP_STYLE` | web build | Own Ghana basemap | Any MapLibre style URL, e.g. `https://tiles.openfreemap.org/styles/positron` |
 
 ## API
 
@@ -203,7 +210,6 @@ On a 4-core machine running everything at once, the processor handled about 7,00
 
 - Driver app: not yet tried on a real phone or in traffic (this environment has no emulator; the app is tested with Robolectric). No iOS app. Release signing and a production server URL aren't set up
 - Partner key management (keys are an env var for now), usage metering, rate limiting on ingest
-- Self-hosted Ghana basemap (PMTiles) instead of OpenFreeMap
 - Search: places drawn as OSM multipolygon relations (some campuses and large sites) aren't indexed yet; road reference numbers (N1, N6) aren't searchable
 - Admin/moderation tools for discovered roads (before they reach routing), and export of confirmed roads to OpenStreetMap
 - Learned-network update without routing downtime (build tiles on a second Valhalla, then switch)
@@ -211,5 +217,5 @@ On a 4-core machine running everything at once, the processor handled about 7,00
 
 ## Data sources and licences
 
-Road network © OpenStreetMap contributors (ODbL). Basemap by OpenFreeMap / OpenMapTiles.
+Road network © OpenStreetMap contributors (ODbL). Basemap tiles built with Planetiler in the OpenMapTiles schema (© OpenMapTiles, CC-BY 4.0), Positron style by OpenMapTiles (BSD-3 / CC-BY 4.0), Noto Sans fonts (SIL OFL) and icons from OpenFreeMap's asset bundles. Coastline from osmdata.openstreetmap.de (ODbL), small-scale data from Natural Earth (public domain).
 If you publish data derived from OSM roads, ODbL share-alike applies to that derived database.

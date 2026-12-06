@@ -1,6 +1,21 @@
 // Map layers and colour scales.
-export const BASEMAP = import.meta.env.VITE_BASEMAP_STYLE ?? 'https://tiles.openfreemap.org/styles/positron';
+import basemapStyle from './basemap-style.json';
+
 export const TILES = import.meta.env.VITE_TILES_BASE ?? '/tiles';
+
+// The background map (streets, water, place names) is served by RoadPulse itself: Ghana's map
+// tiles from Martin, fonts and icons from /basemap/ (built by scripts/build-basemap.sh), so
+// viewers' map requests don't go to anyone else. VITE_BASEMAP_STYLE can point at another style.
+function ownBasemap() {
+  const abs = (path) => new URL(path, location.origin).href.replace(/%7B/g, '{').replace(/%7D/g, '}');
+  const style = structuredClone(basemapStyle);
+  style.sprite = abs(style.sprite);
+  style.glyphs = abs(style.glyphs);
+  const src = style.sources.openmaptiles;
+  src.tiles = [abs(`${TILES}/basemap/{z}/{x}/{y}`)];
+  return style;
+}
+export const BASEMAP = import.meta.env.VITE_BASEMAP_STYLE || ownBasemap();
 
 export const GHANA_BOUNDS = [
   [-3.35, 4.6],
