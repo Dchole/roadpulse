@@ -25,7 +25,8 @@ enum class VehicleType(val proto: Vehicle) {
  */
 class TripRecorder(
     private val deviceId: String,
-    private val vehicle: VehicleType,
+    /** Can change during the trip (the driver corrected it); every batch not yet made carries the new one. */
+    var vehicle: VehicleType,
     private val appVersion: String,
     val tripId: String = UUID.randomUUID().toString(),
     private val maxFixes: Int = 300,
@@ -52,6 +53,8 @@ class TripRecorder(
     var sharedDistanceM = 0.0
         private set
     private var lastShared: GpsFix? = null
+    /** Vehicle evidence to send with the next batches. */
+    var vehicleCheck: roadpulse.v1.VehicleCheck? = null
 
     /** Add a GPS fix; returns encoded batches that are ready to upload (usually none). */
     fun add(fix: GpsFix): List<EncodedBatch> {
@@ -122,6 +125,11 @@ class TripRecorder(
                 heading_deg = f.headingDeg?.let { ((it.roundToInt() % 360) + 360) % 360 } ?: 0,
                 accuracy_dm = (f.accuracyM * 10).roundToInt().coerceAtLeast(0),
                 rough_mms2 = f.roughMs2?.let { (it * 1000).roundToInt().coerceAtLeast(1) } ?: 0,
+                flags = when (f.steps) {
+                    null -> 0
+                    false -> FLAG_STEPS_CHECKED
+                    true -> FLAG_STEPS_CHECKED or FLAG_STEPS
+                },
             ).also { pLat = lat; pLon = lon }
         }
         return TelemetryBatch(
@@ -134,7 +142,13 @@ class TripRecorder(
             app_version = appVersion,
             vehicle = vehicle.proto,
             trimmed_on_device = true,
+            vehicle_check = vehicleCheck,
         )
+    }
+
+    companion object {
+        const val FLAG_STEPS_CHECKED = 1
+        const val FLAG_STEPS = 2
     }
 }
 

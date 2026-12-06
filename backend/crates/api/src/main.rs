@@ -91,16 +91,45 @@ fn parse_bbox(s: &str) -> ApiResult<[f64; 4]> {
     Ok([v[0], v[1], v[2], v[3]])
 }
 
+/// A section's live state: median speed of the trips in the last 15 minutes (cars, tricycles
+/// and trucks when 2+ of them are there), how many trips, when, and motorbikes on their own.
 #[derive(Serialize, Clone, Copy)]
 struct Live {
     kmh: f64,
     n: u32,
     ts: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    moto_kmh: Option<f64>,
+    moto_n: u32,
 }
 
+impl Live {
+    /// The live speed to trust on a road that usually runs at `usual`, or None. A single trip
+    /// can show a road clear but not slow: one slow reading may be a stop or someone on foot,
+    /// so slow traffic needs a second trip to agree.
+    fn trusted(&self, usual: f64, motorbike: bool) -> Option<f64> {
+        let (kmh, n) = if motorbike { (self.moto_kmh?, self.moto_n) } else { (self.kmh, self.n) };
+        match n {
+            0 => None,
+            1 if kmh < usual => None,
+            _ => Some(kmh),
+        }
+    }
+}
+
+/// A trusted live speed and how many trips it comes from.
+struct LiveKmh {
+    kmh: f64,
+    n: u32,
+}
+
+/// "kmh,n,ts" from older processors, "kmh,n,ts,moto_kmh,moto_n" now.
 fn parse_live(s: &str) -> Option<Live> {
     let mut p = s.split(',');
-    Some(Live { kmh: p.next()?.parse().ok()?, n: p.next()?.parse().ok()?, ts: p.next()?.parse().ok()? })
+    let (kmh, n, ts) = (p.next()?.parse().ok()?, p.next()?.parse().ok()?, p.next()?.parse().ok()?);
+    let moto_kmh: Option<f64> = p.next().and_then(|v| v.parse().ok());
+    let moto_n: u32 = p.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+    Some(Live { kmh, n, ts, moto_kmh: moto_kmh.filter(|_| moto_n > 0), moto_n })
 }
 
 async fn stats(State(st): St) -> ApiResult<Json<Value>> {
@@ -219,6 +248,7 @@ async fn section(State(st): St, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
 async fn discovered(State(st): St, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
     let Some(r) = sqlx::query(
         "SELECT id, status, contributors, trips, avg_kmh, roughness, length_m, first_seen, last_seen,
+                access, car_contributors, small_contributors, promoted_at IS NOT NULL AS routable,
                 ST_AsGeoJSON(geom)::json AS geometry
          FROM discovered_roads WHERE id = $1",
     )
@@ -238,6 +268,11 @@ async fn discovered(State(st): St, Path(id): Path<i64>) -> ApiResult<Json<Value>
         "length_m": r.get::<f32, _>("length_m").round(),
         "first_seen": r.get::<chrono::DateTime<chrono::Utc>, _>("first_seen").to_rfc3339(),
         "last_seen": r.get::<chrono::DateTime<chrono::Utc>, _>("last_seen").to_rfc3339(),
+        // "motorbike": so far only motorbikes and tricycles used it; not offered to cars.
+        "access": r.get::<String, _>("access"),
+        "car_drivers": r.get::<i32, _>("car_contributors"),
+        "bike_drivers": r.get::<i32, _>("small_contributors"),
+        "routable": r.get::<bool, _>("routable"),
         "geometry": r.get::<Value, _>("geometry"),
     })))
 }
@@ -356,6 +391,9 @@ async fn partner_roads(State(st): St, Query(q): Query<BboxQuery>) -> ApiResult<J
         .iter()
         .map(|r| {
             let id: i64 = r.get("id");
+            let usual = r.get::<Option<f32>, _>("typical_kmh").unwrap_or(r.get::<f32, _>("expected_kmh")) as f64;
+            // A lone slow reading isn't passed on as live traffic until a second trip agrees.
+            let live = live.get(&id).filter(|l| l.trusted(usual, false).is_some());
             json!({
                 "type": "Feature",
                 "id": id,
@@ -373,7 +411,7 @@ async fn partner_roads(State(st): St, Query(q): Query<BboxQuery>) -> ApiResult<J
                     "slow_cause": r.get::<Option<String>, _>("slow_cause"),
                     "roughness": r1o(r.get::<Option<f32>, _>("roughness")),
                     "last_seen": r.get::<Option<chrono::DateTime<chrono::Utc>>, _>("last_seen").map(|t| t.to_rfc3339()),
-                    "live": live.get(&id),
+                    "live": live,
                 }
             })
         })

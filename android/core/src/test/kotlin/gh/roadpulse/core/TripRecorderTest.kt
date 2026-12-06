@@ -118,4 +118,21 @@ class TripRecorderTest {
         val b = decode(r.finish().last())
         assertTrue(b.fixes.all { it.speed_cms == 0 && it.heading_deg == 0 && it.rough_mms2 == 0 })
     }
+
+    @Test
+    fun `footsteps and vehicle evidence travel with the batch`() {
+        val r = TripRecorder("dev-1", VehicleType.CAR, "0.1.0", maxFixes = 1000)
+        val trip = straightDrive(600).mapIndexed { i, f -> f.copy(steps = if (i < 300) null else i % 2 == 0) }
+        val early = trip.take(500).flatMap { r.add(it) }.map(::decode)
+        r.vehicleCheck = roadpulse.v1.VehicleCheck(turns = 7, lean_ratio_pct = 12)
+        r.vehicle = VehicleType.MOTORBIKE
+        val late = (trip.drop(500).flatMap { r.add(it) } + r.finish()).map(::decode)
+        assertTrue(early.isNotEmpty() && early.all { it.vehicle == Vehicle.VEHICLE_CAR && it.vehicle_check == null })
+        val b = late.last()
+        assertEquals(Vehicle.VEHICLE_MOTORBIKE, b.vehicle)
+        assertEquals(7, b.vehicle_check!!.turns)
+        assertEquals(12, b.vehicle_check!!.lean_ratio_pct)
+        val flags = (early + late).flatMap { it.fixes }.map { it.flags }.toSet()
+        assertEquals(setOf(0, TripRecorder.FLAG_STEPS_CHECKED, TripRecorder.FLAG_STEPS_CHECKED or TripRecorder.FLAG_STEPS), flags)
+    }
 }

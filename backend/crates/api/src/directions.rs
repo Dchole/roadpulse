@@ -26,9 +26,9 @@ pub struct RouteSec {
     pub expected_kmh: f64,
     /// position of the section's middle along the route, 0..1
     pub pos: f64,
-    /// average speed at this hour (+-1 h) for the vehicle type
+    /// median speed at this hour (+-1 h) for the vehicle type
     pub hour_kmh: Option<f64>,
-    /// average speed at any hour for the vehicle type
+    /// median speed at any hour for the vehicle type
     pub any_kmh: Option<f64>,
     /// clear-road speed: learned when there are enough trips, else the road class
     pub ref_kmh: f64,
@@ -85,8 +85,10 @@ pub async fn route_sections(
          ),
          agg AS (
             SELECT section_id,
-                   avg(speed_kmh) FILTER (WHERE least(abs(h - $4), 24 - abs(h - $4)) <= 1)::float8 AS hour_kmh,
-                   avg(speed_kmh)::float8 AS any_kmh
+                   -- Medians: one odd trip can't drag them down.
+                   (percentile_cont(0.5) WITHIN GROUP (ORDER BY speed_kmh)
+                        FILTER (WHERE least(abs(h - $4), 24 - abs(h - $4)) <= 1))::float8 AS hour_kmh,
+                   (percentile_cont(0.5) WITHIN GROUP (ORDER BY speed_kmh))::float8 AS any_kmh
             FROM obs GROUP BY section_id
          )
          SELECT secs.*, agg.hour_kmh, agg.any_kmh,
@@ -452,7 +454,9 @@ async fn evaluate(
         }
     }
     let usual = |s: &RouteSec| s.learned_kmh().unwrap_or(s.expected_kmh);
-    let current = |s: &RouteSec| live.get(&s.id).map(|l| l.kmh).unwrap_or_else(|| usual(s));
+    let motorbike = vehicle == 2;
+    let live_kmh = |s: &RouteSec| live.get(&s.id).and_then(|l| l.trusted(usual(s), motorbike));
+    let current = |s: &RouteSec| live_kmh(s).unwrap_or_else(|| usual(s));
     let eta = eta_s(len, &secs, current);
     let eta_usual = eta_s(len, &secs, usual);
 
@@ -462,7 +466,7 @@ async fn evaluate(
     let (mut measured_m, mut learned_road_m, mut live_m, mut secs_m) = (0.0, 0.0, 0.0, 0.0);
     for s in &secs {
         secs_m += s.length_m;
-        let has_live = live.contains_key(&s.id);
+        let has_live = live_kmh(s).is_some();
         let has_data = has_live || s.learned_kmh().is_some();
         if has_data {
             measured_m += s.length_m;

@@ -44,6 +44,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import gh.roadpulse.app.TripState
+import gh.roadpulse.core.StopReason
 import gh.roadpulse.core.VehicleType
 import kotlinx.coroutines.delay
 
@@ -56,7 +57,10 @@ data class HomeUi(
     val queued: Int,
     val wifiOnly: Boolean,
     val autoStop: Boolean,
-    val autoStopped: Boolean,
+    /** Why the last trip ended by itself, if it did. */
+    val stopReason: StopReason? = null,
+    /** The trip moves like this vehicle, not the one picked: ask. */
+    val vehicleQuestion: VehicleType? = null,
     /** A problem to fix before sharing (permission, location off), with a button. */
     val blocker: Blocker? = null,
     val serverUrl: String? = null, // debug builds only
@@ -73,7 +77,9 @@ class HomeActions(
     val openMap: () -> Unit,
     val newId: () -> Unit,
     val serverUrl: (String) -> Unit,
-    val dismissAutoStopped: () -> Unit,
+    val dismissStopReason: () -> Unit,
+    /** The driver's answer: the vehicle they're on, or null if the one picked is right. */
+    val answerVehicle: (VehicleType?) -> Unit,
 )
 
 @Composable
@@ -94,9 +100,8 @@ fun HomeScreen(ui: HomeUi, act: HomeActions) {
             TextButton(onClick = act.openMap) { Text("Live map") }
         }
 
-        if (ui.autoStopped) {
-            Note("Your last trip ended by itself after 10 minutes parked.", "OK", act.dismissAutoStopped)
-        }
+        ui.stopReason?.let { Note(stopText(it), "OK", act.dismissStopReason) }
+        ui.vehicleQuestion?.let { VehicleQuestion(it, ui.vehicle, act.answerVehicle) }
         ui.blocker?.let { Note(it.message, it.action, it.onAction) }
 
         TripCard(ui, act)
@@ -195,7 +200,7 @@ private fun Settings(ui: HomeUi, act: HomeActions) {
         Text("Settings", fontWeight = FontWeight.SemiBold)
         Toggle("Upload on Wi-Fi only", "Saves mobile data. Trips wait on the phone.", ui.wifiOnly, act.wifiOnly)
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-        Toggle("Stop automatically", "End the trip after 10 minutes parked.", ui.autoStop, act.autoStop)
+        Toggle("Stop automatically", "End the trip after 10 minutes parked, or when you walk or cycle off.", ui.autoStop, act.autoStop)
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         var confirm by remember { mutableStateOf(false) }
         Row(Modifier.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -245,6 +250,32 @@ private fun Note(text: String, action: String, onAction: () -> Unit) {
     }
 }
 
+private fun stopText(r: StopReason) = when (r) {
+    StopReason.PARKED -> "Your last trip ended by itself after 10 minutes parked."
+    StopReason.WALKING -> "Your last trip ended by itself: you seemed to be walking. The walk wasn't shared."
+    StopReason.CYCLING -> "Your last trip ended by itself: you seemed to be on a bicycle."
+}
+
+/** "This trip moves like a motorbike. Are you on one?" */
+@Composable
+private fun VehicleQuestion(suggested: VehicleType, picked: VehicleType, answer: (VehicleType?) -> Unit) {
+    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFEFF6FF)), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp)) {
+            val looks = when (suggested) {
+                VehicleType.MOTORBIKE -> "This trip leans into turns like a motorbike."
+                else -> "This trip moves like a ${vehicleName(suggested).lowercase()}, not a ${vehicleName(picked).lowercase()}."
+            }
+            Text(looks, fontSize = 14.sp, color = Color(0xFF1E3A8A))
+            Text("Speeds are kept per vehicle type, so this matters. What are you on?", fontSize = 13.sp, color = Muted)
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { answer(suggested) }) { Text(vehicleName(suggested)) }
+                OutlinedButton(onClick = { answer(null) }) { Text(vehicleName(picked)) }
+            }
+        }
+    }
+}
+
 @Composable
 private fun Panel(content: @Composable () -> Unit) {
     Card(
@@ -276,12 +307,12 @@ private fun duration(ms: Long): String {
     return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
 }
 
-private val previewActions = HomeActions({}, {}, {}, {}, {}, {}, {}, {}, {})
+private val previewActions = HomeActions({}, {}, {}, {}, {}, {}, {}, {}, {}, {})
 
 @Preview(showBackground = true, heightDp = 900)
 @Composable
 private fun HomeIdlePreview() = RoadPulseTheme {
-    HomeScreen(HomeUi(TripState(), VehicleType.CAR, 12, 84.3, 0, wifiOnly = false, autoStop = true, autoStopped = false), previewActions)
+    HomeScreen(HomeUi(TripState(), VehicleType.CAR, 12, 84.3, 0, wifiOnly = false, autoStop = true), previewActions)
 }
 
 @Preview(showBackground = true, heightDp = 900)
@@ -291,7 +322,7 @@ private fun HomeRecordingPreview() = RoadPulseTheme {
     HomeScreen(
         HomeUi(
             TripState(true, now - 754_000, 6_420.0, 5_800.0, 38f, 4f, now),
-            VehicleType.MOTORBIKE, 12, 84.3, 3, wifiOnly = true, autoStop = true, autoStopped = false,
+            VehicleType.MOTORBIKE, 12, 84.3, 3, wifiOnly = true, autoStop = true,
         ),
         previewActions,
     )

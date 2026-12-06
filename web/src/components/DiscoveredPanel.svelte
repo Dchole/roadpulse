@@ -2,6 +2,7 @@
   import { ago, kmh, num, roughLabel } from '../lib/format.js';
   let { data, onclose } = $props();
   let confirmed = $derived(data.status === 'confirmed');
+  let bikesOnly = $derived(data.access === 'motorbike');
 </script>
 
 <aside class="panel detail" aria-label="Discovered road">
@@ -20,10 +21,20 @@
     <span class="muted small">{confirmed ? '3 or more different drivers used it' : 'Needs 3 different drivers to confirm'}</span>
   </div>
 
+  {#if bikesOnly}
+    <p class="note">
+      So far only motorbikes and tricycles have used it, so it may be too narrow for a car.
+      {confirmed ? 'Directions offer it to motorbikes only' : 'Once confirmed, directions will offer it to motorbikes only'}
+      until two different cars or vans have driven it.
+    </p>
+  {/if}
+
   <div class="grid">
     <div><span class="muted small">Length</span><b>{num(data.length_m)} m</b></div>
     <div><span class="muted small">Average speed</span><b>{kmh(data.avg_kmh)}</b></div>
     <div><span class="muted small">Drivers</span><b>{num(data.contributors)}</b></div>
+    <div><span class="muted small">Cars and vans</span><b>{num(data.car_drivers ?? 0)}</b></div>
+    <div><span class="muted small">Motorbikes, tricycles</span><b>{num(data.bike_drivers ?? 0)}</b></div>
     <div><span class="muted small">Trips</span><b>{num(data.trips)}</b></div>
     <div><span class="muted small">Surface feel</span><b>{roughLabel(data.roughness) ?? '—'}</b></div>
     <div><span class="muted small">Last driven</span><b>{ago(data.last_seen)}</b></div>

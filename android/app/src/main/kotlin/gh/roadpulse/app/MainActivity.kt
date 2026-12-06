@@ -49,7 +49,8 @@ class MainActivity : ComponentActivity() {
             RoadPulseTheme {
                 val trip by Status.trip.collectAsStateWithLifecycle()
                 val queued by Status.queued.collectAsStateWithLifecycle()
-                val autoStopped by Status.autoStopped.collectAsStateWithLifecycle()
+                val stopReason by Status.stopReason.collectAsStateWithLifecycle()
+                val vehicleQuestion by Status.vehicleQuestion.collectAsStateWithLifecycle()
                 @Suppress("UNUSED_EXPRESSION") tick // read so changes redraw
                 if (!settings.consented) {
                     ConsentScreen { settings.consented = true; tick++ }
@@ -63,7 +64,8 @@ class MainActivity : ComponentActivity() {
                             queued = queued,
                             wifiOnly = settings.wifiOnly,
                             autoStop = settings.autoStop,
-                            autoStopped = autoStopped,
+                            stopReason = stopReason,
+                            vehicleQuestion = vehicleQuestion.takeIf { trip.recording },
                             blocker = if (trip.recording) null else blocker(),
                             serverUrl = if (BuildConfig.DEBUG) settings.serverUrl else null,
                         ),
@@ -92,15 +94,18 @@ class MainActivity : ComponentActivity() {
         openMap = { open(Intent(Intent.ACTION_VIEW, BuildConfig.MAP_URL.toUri())) },
         newId = { settings.newDeviceId(); tick++ },
         serverUrl = { settings.serverUrl = it; tick++ },
-        dismissAutoStopped = { Status.autoStopped.value = false },
+        dismissStopReason = { Status.stopReason.value = null },
+        answerVehicle = { TripService.answerVehicle(this, it); tick++ },
     )
 
     private fun start() {
         if (!locationOn()) return
         if (has(Manifest.permission.ACCESS_FINE_LOCATION)) {
-            // The notification permission only matters for seeing the trip notification.
-            if (Build.VERSION.SDK_INT >= 33 && !has(Manifest.permission.POST_NOTIFICATIONS) && !askedOnce) {
-                permissions.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS, Manifest.permission.ACCESS_FINE_LOCATION))
+            // Notifications (to see the trip) and activity recognition (to end it when you walk
+            // off) are optional: ask once, then share either way.
+            val optional = optionalPermissions().filterNot(::has)
+            if (optional.isNotEmpty() && !askedOnce) {
+                permissions.launch((optional + Manifest.permission.ACCESS_FINE_LOCATION).toTypedArray())
             } else {
                 TripService.start(this)
             }
@@ -109,9 +114,14 @@ class MainActivity : ComponentActivity() {
         val wanted = buildList {
             add(Manifest.permission.ACCESS_FINE_LOCATION)
             add(Manifest.permission.ACCESS_COARSE_LOCATION)
-            if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+            addAll(optionalPermissions())
         }
         permissions.launch(wanted.toTypedArray())
+    }
+
+    private fun optionalPermissions() = buildList {
+        if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+        if (Build.VERSION.SDK_INT >= 29) add(Manifest.permission.ACTIVITY_RECOGNITION)
     }
 
     /** Something to fix before a trip can be shared, if any. */

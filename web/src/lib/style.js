@@ -33,7 +33,11 @@ const isLive = ['!=', ['feature-state', 'live_kmh'], null];
 
 // Reference = speed when the road is clear. Needs a few trips to be trusted; before that use the road class.
 const refSpeed = ['max', 5, ['case', ['>=', ['get', 'trips_30d'], 5], ['coalesce', ['get', 'freeflow_kmh'], ['get', 'expected_kmh']], ['get', 'expected_kmh']]];
-const nowSpeed = ['coalesce', ['feature-state', 'live_kmh'], ['get', 'hour_kmh'], ['get', 'typical_kmh'], ['get', 'expected_kmh']];
+const usualSpeed = ['coalesce', ['get', 'hour_kmh'], ['get', 'typical_kmh'], ['get', 'expected_kmh']];
+// Live speed when trusted: one trip can show a road clear but not slow (a lone slow reading may
+// be a stop or someone on foot), so slow live traffic needs two trips.
+const liveSpeed = ['case', ['>=', ['coalesce', ['feature-state', 'live_n'], 0], 2], ['feature-state', 'live_kmh'], ['max', ['feature-state', 'live_kmh'], usualSpeed]];
+const nowSpeed = ['case', isLive, liveSpeed, usualSpeed];
 const ratio = ['/', nowSpeed, refSpeed];
 
 export const LOW_DATA = '#94a3b8';

@@ -25,6 +25,10 @@ No driver is ever shown on the map. Only the state of the roads.
 |---|---|---|
 | ![Consent](docs/android-consent.png) | ![Home](docs/android-home.png) | ![Recording](docs/android-recording.png) |
 
+| Trip moves like a motorbike | Walked off with sharing on |
+|---|---|
+| ![Vehicle question](docs/android-vehicle-question.png) | ![Walked off](docs/android-walked-off.png) |
+
 ## Architecture
 
 ```
@@ -51,7 +55,7 @@ Driver app ──protobuf batches (gzip)──► ingest (Rust/Axum) ──► N
 | Simulator | `backend/crates/simulator` | Fake drivers in 14 Ghanaian cities with rush hours, congestion hotspots, rough roads, passenger pickups and unmapped shortcuts |
 | Database | `db/migrations` | Schema, Timescale hypertable + hourly rollup, stats and discovery jobs, tile functions |
 | Website | `web/` | Live map, three colour modes, road details with speed-by-hour chart, search, street details, directions |
-| Driver app | `android/` | Android (Kotlin, Compose): opt-in trip sharing, on-phone privacy trimming, road roughness, offline queue, upload. See [android/README.md](android/README.md) |
+| Driver app | `android/` | Android (Kotlin, Compose): opt-in trip sharing, on-phone privacy trimming, road roughness, stop on walking off, vehicle check, offline queue, upload. See [android/README.md](android/README.md) |
 
 ### How the data is processed
 
@@ -59,13 +63,21 @@ Driver app ──protobuf batches (gzip)──► ingest (Rust/Axum) ──► N
 2. **Map matching.** Valhalla snaps noisy GPS onto real roads. Points with no road within ~40 m are treated as off-road.
 3. **Vehicle type.** The app sends car, motorbike, tricycle or van/truck with each trip. Every observation keeps it, so the data can show that cars (not only okadas) really use a road.
 4. **Speeds.** Per section and trip, space-mean speed (distance / time), using GPS Doppler speed where available. A stop of more than 90 s (waiting for a passenger, parked) is removed, because it isn't traffic. Short stops (lights, jams) are kept.
-5. **Live.** Each section's live speed averages every trip in the last 15 minutes (Valkey, atomic Lua script) and is pushed to websites over WebSocket.
-6. **Stats** (every minute, only for changed sections): trips 24 h/7 d/30 d, typical speed, clear-road speed (85th percentile), night speed, roughness, condition, and slow cause. There's also an hour-of-week profile over 8 weeks.
-7. **Discovered roads.** Off-road stretches of 150 m or more at vehicle speed become fragments. Shorter ones (down to 30 m) are kept when they leave one known road and join a different one, and the router's own way between those two points is at least 2.5× longer: that is a missing link, not GPS drift. Fragments that overlap by 60% or more within 25 m are merged. Once 3 different devices have driven one, it is marked **confirmed**.
+5. **Live.** Each section's live speed is the median over trips in the last 15 minutes, each trip counted once with its latest reading (Valkey, atomic Lua script), pushed to websites over WebSocket. Cars, vans and tricycles set the speed when there are any; motorbikes, which filter past queues, only when there are no others, and their own speed is kept alongside. One trip can show a road is clear but not that it is slow (that one car may have stopped for a passenger): live slow traffic needs two trips, until then the usual speed for the hour is shown.
+6. **Stats** (every minute, only for changed sections): trips 24 h/7 d/30 d, typical speed (median, so one odd trip can't drag it), clear-road speed (85th percentile), night speed, roughness, condition, and slow cause. There's also an hour-of-week profile over 8 weeks.
+7. **Discovered roads.** Off-road stretches of 150 m or more become fragments, if somewhere in them the trip averaged at least 20 km/h for 10 s (walking and cycling never do; a footpath walked with sharing on doesn't become a road). Shorter ones (down to 30 m) are kept when they leave one known road and join a different one, and the router's own way between those two points is at least 2.5× longer: that is a missing link, not GPS drift. Fragments that overlap by 60% or more within 25 m are merged. Once 3 different devices have driven one, it is marked **confirmed**. A road only motorbikes and tricycles have used (fewer than 2 car or van trips) is marked **motorbike only**: the map says so, and the learned network tags it so that cars aren't routed down an okada path.
 8. **Learned network.** `scripts/update-learned-network.sh` writes confirmed roads into an overlay map file (`data/valhalla/roadpulse-learned.osm.pbf`), with their ends attached to the nearest OSM junction node. Valhalla and the importer load it on top of the Ghana extract, so routing uses those roads and their speeds are measured like any other road. Run it nightly; restart the processor afterwards.
 
 9. **Search.** The importer also loads named towns, villages, suburbs and places (schools, markets, stations, fuel, ...) from OpenStreetMap. Named road sections are grouped into streets (same name, within ~300 m of each other). One search table with trigram matching answers typed searches in a few milliseconds, tolerates typos, and ranks results by match, importance and distance from the map centre.
 10. **Directions.** Valhalla proposes up to three routes, using learned roads too. Each is re-timed section by section: live speed if drivers passed in the last 15 minutes, else the usual speed at that hour for that vehicle type, else the road-class speed. Routes are ordered by that time. Slow stretches are drawn in traffic colours.
+
+### Keeping the data clean
+
+Most bad data comes from honest mistakes, so the checks are about those:
+
+- **Walking with sharing on** (after a taxi ride, or the phone carried into a market). The app stops the trip after a minute on foot (see the [driver app](android/README.md)). On the server, a stretch slower than 10 km/h is held until a minute after it and dropped if the minute before or after it looks like walking: footsteps heard on at least half the fixes, or, without footstep data, a steady 3–8 km/h pace with no stops and little variation (traffic stops and starts; people walk evenly).
+- **The wrong vehicle picked** (a passenger in a trotro sharing as "car", a rider who left it on "car"). Three pieces of evidence: the phone's cornering check (motorbikes lean, cars don't), filtering through jams (going at least twice as fast as, and 10 km/h faster than, 2 or more other car trips crawling below 15 km/h on the same stretch, again and again), and impossible speeds (a "tricycle" holding over 70 km/h). If they clearly disagree with the label and the driver didn't confirm it in the app, the trip's readings stay in overall traffic but are kept out of per-vehicle figures, and its discovered stretches don't count as car evidence. Trotros and buses count as cars: they share the road and the speeds. This can't tell a passenger from the driver of the same vehicle; that doesn't matter for road speeds.
+- **Odd trips.** Typical and hourly speeds are medians, so a few unusual trips (a breakdown, someone stopping to buy) don't move them.
 
 Ghana is on GMT all year, so UTC hours are local hours.
 
@@ -178,6 +190,9 @@ Google sends cars 3.5 km south through Nsuta Junction. Locals drive 2.0 km past 
 On a 4-core machine running everything at once, the processor handled about 7,000 GPS fixes per second end to end. Valhalla map matching was the main cost. At one fix every 3 s that is roughly 20,000 drivers sharing at the same time. To scale: run more Valhalla instances, and split the 16 telemetry shards across several processors.
 
 ## Not done yet
+
+- Data quality: two phones in the same vehicle (driver and passenger both sharing) count as two trips; no per-device reputation yet (a device whose trips keep disagreeing with others is weighted the same); buses aren't a separate vehicle type
+- Walking and lean detection are tuned on simulated sensor data; thresholds need checking against real phones on Ghanaian roads
 
 - Driver app: not yet tried on a real phone or in traffic (this environment has no emulator; the app is tested with Robolectric). No iOS app. Release signing and a production server URL aren't set up
 - Partner key management (keys are an env var for now), usage metering, rate limiting on ingest

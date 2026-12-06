@@ -35,6 +35,8 @@ struct Road {
     avg_kmh: Option<f32>,
     roughness: Option<f32>,
     contributors: i32,
+    /// Only motorbikes and tricycles have used it so far.
+    motorbike_only: bool,
 }
 
 fn cell(lon: f64, lat: f64) -> (i64, i64) {
@@ -54,7 +56,7 @@ async fn main() -> Result<()> {
     // Confirmed roads still in use. Simplified to ~8 m: routing needs the line, not the GPS wiggle.
     let rows = sqlx::query(
         "SELECT id, ST_AsGeoJSON(ST_SimplifyPreserveTopology(geom, 0.00007), 7)::text AS g,
-                avg_kmh, roughness, contributors
+                avg_kmh, roughness, contributors, access
          FROM discovered_roads
          WHERE status = 'confirmed' AND last_seen > now() - INTERVAL '90 days'
          ORDER BY id",
@@ -78,6 +80,7 @@ async fn main() -> Result<()> {
                 avg_kmh: r.get("avg_kmh"),
                 roughness: r.get("roughness"),
                 contributors: r.get("contributors"),
+                motorbike_only: r.get::<&str, _>("access") == "motorbike",
             });
         }
     }
@@ -192,6 +195,7 @@ async fn main() -> Result<()> {
         if r.roughness.is_some_and(|x| x >= 1.8) {
             tags.push(("surface".into(), "unpaved".into()));
         }
+        tags.extend(access_tags(r.motorbike_only));
         ways.push((way_id, refs, tags));
         promoted.push((r.id, way_id));
     }
@@ -222,6 +226,15 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+/// A path only motorbikes and tricycles have used may be too narrow for a car: closed to cars,
+/// vans and trucks in the router, open to motorbikes.
+fn access_tags(motorbike_only: bool) -> Vec<(String, String)> {
+    if !motorbike_only {
+        return vec![];
+    }
+    [("motorcar", "no"), ("hgv", "no"), ("motorcycle", "yes")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+}
+
 /// Removes GPS back-and-forth: interior points where the line turns back on itself by more
 /// than 100 degrees, repeated until none are left. Ends are kept (they attach to roads).
 fn despike(mut c: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
@@ -244,6 +257,14 @@ fn despike(mut c: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn motorbike_only_roads_are_closed_to_cars() {
+        assert!(super::access_tags(false).is_empty());
+        let t = super::access_tags(true);
+        assert!(t.contains(&("motorcar".into(), "no".into())));
+        assert!(t.contains(&("motorcycle".into(), "yes".into())));
+    }
+
     #[test]
     fn despike_removes_backtracking() {
         let line = vec![(0.0, 0.0), (0.0001, 0.0), (0.00008, 0.00001), (0.00012, 0.0), (0.0003, 0.0)];

@@ -20,8 +20,8 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [36], qualifiers = RobolectricDeviceQualifiers.Pixel7)
 class ScreenshotTest {
-    private val actions = HomeActions({}, {}, {}, {}, {}, {}, {}, {}, {})
-    private val idle = HomeUi(TripState(), VehicleType.CAR, 12, 84.3, 0, wifiOnly = false, autoStop = true, autoStopped = false)
+    private val actions = HomeActions({}, {}, {}, {}, {}, {}, {}, {}, {}, {})
+    private val idle = HomeUi(TripState(), VehicleType.CAR, 12, 84.3, 0, wifiOnly = false, autoStop = true)
 
     @Test
     fun consent() = captureRoboImage("screenshots/consent.png") { RoadPulseTheme { ConsentScreen {} } }
@@ -37,6 +37,22 @@ class ScreenshotTest {
             vehicle = VehicleType.MOTORBIKE, queued = 3, wifiOnly = true,
         )
         captureRoboImage("screenshots/recording.png") { RoadPulseTheme { HomeScreen(ui, actions) } }
+    }
+
+    @Test
+    fun vehicleQuestion() {
+        val now = System.currentTimeMillis()
+        val ui = idle.copy(
+            trip = TripState(true, now - 754_000, 6_420.0, 5_810.0, 31f, 4f, now),
+            vehicleQuestion = VehicleType.MOTORBIKE,
+        )
+        captureRoboImage("screenshots/vehicle-question.png") { RoadPulseTheme { HomeScreen(ui, actions) } }
+    }
+
+    @Test
+    fun walkedOff() {
+        val ui = idle.copy(stopReason = gh.roadpulse.core.StopReason.WALKING)
+        captureRoboImage("screenshots/walked-off.png") { RoadPulseTheme { HomeScreen(ui, actions) } }
     }
 
     @Test

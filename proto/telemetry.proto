@@ -24,6 +24,21 @@ message TelemetryBatch {
   // last 300 m before sending, so they never leave the phone. The server then does not trim
   // again. Clients that don't set it are trimmed on the server.
   bool trimmed_on_device = 9;
+  // What the phone has measured so far this trip about the kind of vehicle (cumulative,
+  // the latest batch wins). Lets the server keep trips whose vehicle choice looks wrong out
+  // of the per-vehicle figures. Absent from clients that don't measure it.
+  VehicleCheck vehicle_check = 10;
+}
+
+message VehicleCheck {
+  // Corners measured: turns taken at a steady speed with enough sideways acceleration.
+  uint32 turns = 1;
+  // Median, over those turns, of the sideways force the phone felt divided by the force the
+  // turn needs (from GPS speed and turn rate), in percent. Cars, tricycles and trucks stay
+  // level and feel it (~100); motorbikes lean into the turn and don't (~0).
+  uint32 lean_ratio_pct = 2;
+  // The driver answered the app's question and confirmed the vehicle themselves.
+  bool driver_confirmed = 3;
 }
 
 enum Vehicle {
@@ -50,4 +65,7 @@ message Fix {
   // RMS of vertical acceleration (gravity removed) since the previous fix, in mm/s^2.
   // Measures how rough the road is. 0 = not available.
   uint32 rough_mms2 = 7;
+  // Bit 0: the phone checked for a walking rhythm since the previous fix.
+  // Bit 1: it found one (footsteps, about 2 per second), i.e. the person is on foot.
+  uint32 flags = 8;
 }

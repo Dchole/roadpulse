@@ -366,6 +366,7 @@ fn fix(rng: &mut StdRng, noise: &Normal<f64>, p: (f64, f64), t_ms: i64, speed: f
         heading,
         accuracy: acc as f32,
         roughness: Some((rough * (1.0 + 0.15 * noise.sample(rng))).max(0.05) as f32),
+        steps: None,
     }
 }
 

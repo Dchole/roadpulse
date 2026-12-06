@@ -147,8 +147,13 @@ async fn worker(ctx: Arc<Ctx>, mut rx: mpsc::Receiver<(jetstream::Message, Telem
                     if let Some(mut t) = trips.remove(&k) {
                         let mut out = t.finish();
                         out.vehicle = t.vehicle;
-                        if let Err(e) = ctx.store.write(t.device_key, t.trip_key, false, now, &out).await {
-                            warn!(error = %e, "flushing idle trip failed");
+                        match ctx.store.write(t.device_key, t.trip_key, false, now, &out).await {
+                            Ok(jam) => {
+                                t.congested += jam.congested;
+                                t.filtering += jam.filtering;
+                                close_trip(&ctx, &t).await;
+                            }
+                            Err(e) => warn!(error = %e, "flushing idle trip failed"),
                         }
                     }
                 }
@@ -169,6 +174,9 @@ async fn handle(ctx: &Ctx, trips: &mut HashMap<String, trip::TripState>, batch: 
     if batch.vehicle != 0 {
         state.vehicle = batch.vehicle as i16;
     }
+    if let Some(c) = &batch.vehicle_check {
+        state.lean = Some(trip::LeanEvidence { turns: c.turns, ratio_pct: c.lean_ratio_pct, driver_confirmed: c.driver_confirmed });
+    }
 
     let ready = state.admit(fixes, batch.trip_end, batch.trimmed_on_device);
     let mut out = trip::Outputs::default();
@@ -186,7 +194,6 @@ async fn handle(ctx: &Ctx, trips: &mut HashMap<String, trip::TripState>, batch: 
         let fin = state.finish();
         out.obs.extend(fin.obs);
         out.fragments.extend(fin.fragments);
-        trips.remove(&batch.trip_id);
     }
     keep_real_connectors(&ctx.matcher, &mut out.fragments).await;
     // The trip state has already advanced, so retry the write here rather than
@@ -194,7 +201,18 @@ async fn handle(ctx: &Ctx, trips: &mut HashMap<String, trip::TripState>, batch: 
     let mut delay = Duration::from_millis(100);
     for attempt in 0..5 {
         match ctx.store.write(dk, tk, new_trip && batch.seq == 0, day_ms, &out).await {
-            Ok(()) => return Ok(()),
+            Ok(jam) => {
+                if let Some(state) = trips.get_mut(&batch.trip_id) {
+                    state.congested += jam.congested;
+                    state.filtering += jam.filtering;
+                }
+                if batch.trip_end {
+                    if let Some(state) = trips.remove(&batch.trip_id) {
+                        close_trip(ctx, &state).await;
+                    }
+                }
+                return Ok(());
+            }
             Err(e) if attempt < 4 => {
                 warn!(error = %e, attempt, "write failed, retrying");
                 tokio::time::sleep(delay).await;
@@ -204,6 +222,23 @@ async fn handle(ctx: &Ctx, trips: &mut HashMap<String, trip::TripState>, batch: 
         }
     }
     unreachable!()
+}
+
+/// The trip is over: check that it moved like the vehicle the driver chose.
+async fn close_trip(ctx: &Ctx, t: &trip::TripState) {
+    let verdict = t.verdict();
+    if let trip::Verdict::Mismatch(reason) = verdict {
+        info!(
+            vehicle = t.vehicle, reason, lean = ?t.lean, congested = t.congested, filtering = t.filtering,
+            peak_kmh = t.peak_kmh().round(), "vehicle choice doesn't fit the trip; kept out of per-vehicle figures"
+        );
+        if let Err(e) = ctx.store.unlabel_trip(t.trip_key, t.obs_span).await {
+            warn!(error = %e, "unlabelling trip failed");
+        }
+    }
+    if t.walking_dropped > 0 {
+        info!(sections = t.walking_dropped, "dropped readings taken on foot");
+    }
 }
 
 /// A short off-road stretch between two different roads is a missing link only if the known

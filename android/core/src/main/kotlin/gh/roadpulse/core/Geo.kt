@@ -18,6 +18,8 @@ data class GpsFix(
     val accuracyM: Float,
     /** RMS vertical acceleration since the previous fix, m/s²; null if not measured. */
     val roughMs2: Float? = null,
+    /** Footsteps heard since the previous fix; null if not checked. */
+    val steps: Boolean? = null,
 )
 
 object Geo {

@@ -11,12 +11,20 @@ use sqlx::PgPool;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-/// Live speeds average every trip over this window.
+/// Live speeds cover the trips of this window.
 pub const LIVE_WINDOW_MS: i64 = 15 * 60 * 1000;
 
-/// Adds one trip's speed to a section's live window and returns the new average.
-/// Keys: live:s:<id> (zset of "trip:kmh" scored by time), live:cur (hash id -> "kmh,n,ts"),
-/// live:ts (zset id -> time), live:geo (geo set of section midpoints).
+/// Adds one trip's speed to a section's live window and recomputes the section's live speed.
+///
+/// Keys: live:s:<id> (zset of "trip:kmh:vehicle" scored by time), live:cur (hash
+/// id -> "kmh,n,ts,moto_kmh,moto_n"), live:ts (zset id -> time), live:geo (section midpoints).
+///
+/// Each trip counts once (its latest reading). The live speed is the median over the trips of
+/// cars, tricycles and trucks, and n is how many there were; motorbikes filter through jams, so
+/// they neither hide a jam nor confirm one, and set the live speed only where no other vehicle
+/// has been. Motorbikes get their own median for motorbike routing. Returns the live speed, n,
+/// and the median and count of the *other* car-like trips (to see whether this trip went
+/// through a jam).
 const LIVE_LUA: &str = r#"
 local now = tonumber(ARGV[1])
 local win = tonumber(ARGV[2])
@@ -24,18 +32,58 @@ redis.call('ZADD', KEYS[1], now, ARGV[3])
 redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now - win)
 redis.call('PEXPIRE', KEYS[1], win + 60000)
 local m = redis.call('ZRANGE', KEYS[1], 0, -1)
-local sum, n = 0, 0
+local latest, order = {}, {}
 for _, v in ipairs(m) do
-  local sp = tonumber(string.match(v, ':([%d%.]+)$'))
-  if sp then sum = sum + sp; n = n + 1 end
+  local trip, sp, veh = string.match(v, '^([^:]+):([%d%.]+):?(%d*)$')
+  if trip then
+    if not latest[trip] then table.insert(order, trip) end
+    latest[trip] = {tonumber(sp), tonumber(veh) or 0}
+  end
 end
-if n == 0 then return {'0', 0} end
-local avg = sum / n
-redis.call('HSET', 'live:cur', ARGV[4], string.format('%.1f,%d,%d', avg, n, math.floor(now / 1000)))
+local function median(t)
+  local n = #t
+  if n == 0 then return nil end
+  table.sort(t)
+  if n % 2 == 1 then return t[(n + 1) / 2] end
+  return (t[n / 2] + t[n / 2 + 1]) / 2
+end
+local all, car, moto, others = {}, {}, {}, {}
+for _, trip in ipairs(order) do
+  local r = latest[trip]
+  table.insert(all, r[1])
+  if r[2] == 2 then
+    table.insert(moto, r[1])
+  else
+    table.insert(car, r[1])
+    if trip ~= ARGV[7] then table.insert(others, r[1]) end
+  end
+end
+local nmoto, nothers = #moto, #others
+if #all == 0 then return {'0', 0, '0', 0} end
+local kmh, n
+if #car > 0 then kmh, n = median(car), #car else kmh, n = median(moto), nmoto end
+local mk = median(moto) or 0
+local om = median(others) or 0
+redis.call('HSET', 'live:cur', ARGV[4], string.format('%.1f,%d,%d,%.1f,%d', kmh, n, math.floor(now / 1000), mk, nmoto))
 redis.call('ZADD', 'live:ts', now, ARGV[4])
 redis.call('GEOADD', 'live:geo', ARGV[5], ARGV[6], ARGV[4])
-return {string.format('%.1f', avg), n}
+return {string.format('%.1f', kmh), n, string.format('%.1f', om), nothers}
 "#;
+
+/// Cars crawling slower than this (by other trips' live speeds) count as a jam...
+const JAM_KMH: f32 = 15.0;
+
+/// ...and going through it this much faster is what motorbikes filtering through traffic do.
+fn filtering_through(own: f32, cars: f32) -> bool {
+    own > (2.0 * cars).max(cars + 10.0)
+}
+
+/// What one write learned about the trip's vehicle from the traffic around it.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct JamEvidence {
+    pub congested: u32,
+    pub filtering: u32,
+}
 
 pub struct Store {
     pub pool: PgPool,
@@ -55,9 +103,10 @@ impl Store {
         Self { pool, valkey, nats, index, script: redis::Script::new(LIVE_LUA), activity: Mutex::new(HashMap::new()) }
     }
 
-    pub async fn write(&self, device_key: i64, trip_key: i64, new_trip: bool, day_ms: i64, out: &Outputs) -> Result<()> {
+    pub async fn write(&self, device_key: i64, trip_key: i64, new_trip: bool, day_ms: i64, out: &Outputs) -> Result<JamEvidence> {
+        let mut jam = JamEvidence::default();
         if out.obs.is_empty() && out.fragments.is_empty() && out.metres == 0.0 && !new_trip {
-            return Ok(());
+            return Ok(jam);
         }
         let mut tx = self.pool.begin().await?;
 
@@ -155,17 +204,23 @@ impl Store {
         let mut updates = Vec::new();
         for o in out.obs.iter().filter(|o| o.t_ms > now - LIVE_WINDOW_MS) {
             let Some((lon, lat)) = self.index_midpoint(o.section_id) else { continue };
-            let (kmh, n): (String, u32) = self
+            let (kmh, n, cars_kmh, cars_n): (String, u32, String, u32) = self
                 .script
                 .key(format!("live:s:{}", o.section_id))
                 .arg(o.t_ms)
                 .arg(LIVE_WINDOW_MS)
-                .arg(format!("{trip_key}:{:.1}", o.speed_kmh))
+                .arg(format!("{trip_key}:{:.1}:{}", o.speed_kmh, out.vehicle))
                 .arg(o.section_id)
                 .arg(lon)
                 .arg(lat)
+                .arg(trip_key)
                 .invoke_async(&mut con)
                 .await?;
+            let cars_kmh: f32 = cars_kmh.parse().unwrap_or(0.0);
+            if cars_n >= 2 && cars_kmh < JAM_KMH {
+                jam.congested += 1;
+                jam.filtering += filtering_through(o.speed_kmh, cars_kmh) as u32;
+            }
             updates.push(LiveUpdate {
                 id: o.section_id,
                 kmh: kmh.parse().unwrap_or(o.speed_kmh),
@@ -178,6 +233,30 @@ impl Store {
         if !updates.is_empty() {
             self.nats.publish(SUBJECT_LIVE, serde_json::to_vec(&updates)?.into()).await?;
         }
+        Ok(jam)
+    }
+
+    /// The trip didn't move like the vehicle it says: keep its readings for overall road
+    /// speeds but take them out of the per-vehicle figures (vehicle 0 = unknown), and recount
+    /// which vehicles use the discovered roads it drove.
+    pub async fn unlabel_trip(&self, trip_key: i64, span: Option<(i64, i64)>) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        if let Some((a, b)) = span {
+            sqlx::query("UPDATE section_obs SET vehicle = 0 WHERE trip_key = $1 AND time BETWEEN $2 AND $3")
+                .bind(trip_key)
+                .bind(ts(a))
+                .bind(ts(b))
+                .execute(&mut *tx)
+                .await?;
+        }
+        sqlx::query(
+            "WITH f AS (UPDATE offroad_fragments SET vehicle = 0 WHERE trip_key = $1 RETURNING road_id)
+             SELECT refresh_road_access(array_agg(DISTINCT road_id)) FROM f WHERE road_id IS NOT NULL",
+        )
+        .bind(trip_key)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
         Ok(())
     }
 

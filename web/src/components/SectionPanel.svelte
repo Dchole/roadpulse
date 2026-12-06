@@ -8,7 +8,11 @@
   let ref = $derived(s.trips_30d >= 5 && s.freeflow_kmh ? s.freeflow_kmh : data.expected_kmh);
   let hour = new Date().getUTCHours();
   let usualNow = $derived(data.profile_today.find((p) => p.hour === hour)?.avg_kmh ?? s.typical_kmh);
-  let current = $derived(live?.kmh ?? data.live?.kmh ?? null);
+  let liveRaw = $derived(live?.kmh ?? data.live?.kmh ?? null);
+  let liveN = $derived(live?.n ?? data.live?.n ?? 0);
+  // One trip can show the road clear, but slow traffic needs a second trip to agree.
+  let unconfirmed = $derived(liveRaw != null && liveN < 2 && usualNow != null && liveRaw < usualNow);
+  let current = $derived(unconfirmed ? null : liveRaw);
   let level = $derived(trafficLevel((current ?? usualNow) / ref));
   let causeText = $derived(
     s.slow_cause === 'road'
@@ -35,7 +39,9 @@
         <div class="value">{current != null ? kmh(current) : kmh(usualNow)}</div>
         <div class="muted small">
           {#if current != null}
-            Live · {live?.n ?? data.live?.n} {(live?.n ?? data.live?.n) === 1 ? 'driver' : 'drivers'} in the last 15 min
+            Live · {liveN} {liveN === 1 ? 'driver' : 'drivers'} in the last 15 min
+          {:else if unconfirmed}
+            Usual for this hour. One driver was slower just now ({kmh(liveRaw)}); waiting for a second to confirm
           {:else}
             Usual for this hour (no live data)
           {/if}

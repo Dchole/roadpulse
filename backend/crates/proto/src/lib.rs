@@ -19,7 +19,13 @@ pub struct AbsFix {
     pub accuracy: f32,
     /// m/s^2, None if unknown
     pub roughness: Option<f32>,
+    /// Footsteps detected since the previous fix; None if the phone didn't check.
+    pub steps: Option<bool>,
 }
+
+/// Fix.flags bits.
+pub const FLAG_STEPS_CHECKED: u32 = 1;
+pub const FLAG_STEPS: u32 = 2;
 
 impl TelemetryBatch {
     /// Expand delta-coded fixes into absolute coordinates.
@@ -39,6 +45,7 @@ impl TelemetryBatch {
                     heading: (f.heading_deg % 360) as u16,
                     accuracy: f.accuracy_dm as f32 / 10.0,
                     roughness: (f.rough_mms2 > 0).then(|| f.rough_mms2 as f32 / 1000.0),
+                    steps: (f.flags & FLAG_STEPS_CHECKED != 0).then_some(f.flags & FLAG_STEPS != 0),
                 }
             })
             .collect()
@@ -62,6 +69,11 @@ impl TelemetryBatch {
                     heading_deg: f.heading as u32,
                     accuracy_dm: (f.accuracy * 10.0).round() as u32,
                     rough_mms2: f.roughness.map(|r| (r * 1000.0).round().max(1.0) as u32).unwrap_or(0),
+                    flags: match f.steps {
+                        None => 0,
+                        Some(false) => FLAG_STEPS_CHECKED,
+                        Some(true) => FLAG_STEPS_CHECKED | FLAG_STEPS,
+                    },
                 };
                 plat = lat;
                 plon = lon;
@@ -78,6 +90,7 @@ impl TelemetryBatch {
             app_version: String::new(),
             vehicle: 0,
             trimmed_on_device: false,
+            vehicle_check: None,
         }
     }
 }
@@ -90,8 +103,8 @@ mod tests {
     #[test]
     fn delta_roundtrip() {
         let fixes = vec![
-            AbsFix { t_ms: 1_700_000_000_000, lat: 4.8976123, lon: -1.7553456, speed: Some(8.3), heading: 90, accuracy: 4.5, roughness: Some(0.8) },
-            AbsFix { t_ms: 1_700_000_003_000, lat: 4.8977, lon: -1.7551, speed: None, heading: 95, accuracy: 6.0, roughness: None },
+            AbsFix { t_ms: 1_700_000_000_000, lat: 4.8976123, lon: -1.7553456, speed: Some(8.3), heading: 90, accuracy: 4.5, roughness: Some(0.8), steps: None },
+            AbsFix { t_ms: 1_700_000_003_000, lat: 4.8977, lon: -1.7551, speed: None, heading: 95, accuracy: 6.0, roughness: None, steps: Some(true) },
         ];
         let b = TelemetryBatch::from_abs("d", "t", 0, false, &fixes);
         let bytes = b.encode_to_vec();

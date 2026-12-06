@@ -124,7 +124,7 @@ pub async fn street(State(st): St, Path(id): Path<i32>) -> ApiResult<Json<Value>
     .map(|p| json!({ "hour": p.get::<i16, _>("hour"), "avg_kmh": r1(p.get::<f32, _>("avg_kmh")), "trips": p.get::<i32, _>("trips") }))
     .collect();
 
-    // Live: average of sections with a reading in the last 15 minutes, and the slowest of them.
+    // Live: average of sections with a trusted reading in the last 15 minutes, and the slowest.
     let mut live = Value::Null;
     if !ids.is_empty() {
         let mut con = st.valkey.clone();
@@ -135,11 +135,14 @@ pub async fn street(State(st): St, Path(id): Path<i32>) -> ApiResult<Json<Value>
             .await
             .unwrap_or_default();
         let now = chrono::Utc::now().timestamp();
+        let usual = a.get::<Option<f32>, _>("typical_kmh").map(|v| v as f64).unwrap_or(0.0);
         let fresh: Vec<_> = vals
             .iter()
             .flatten()
             .filter_map(|v| parse_live(v))
             .filter(|l| now - l.ts <= 900)
+            .filter_map(|l| Some((l.trusted(usual, false)?, l.n)))
+            .map(|(kmh, n)| crate::LiveKmh { kmh, n })
             .collect();
         if !fresh.is_empty() {
             let kmh = fresh.iter().map(|l| l.kmh).sum::<f64>() / fresh.len() as f64;

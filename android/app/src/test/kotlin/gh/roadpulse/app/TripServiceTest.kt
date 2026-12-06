@@ -11,7 +11,9 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.work.Configuration
 import androidx.work.testing.SynchronousExecutor
 import androidx.work.testing.WorkManagerTestInitHelper
+import gh.roadpulse.core.Activity
 import gh.roadpulse.core.Geo
+import gh.roadpulse.core.StopReason
 import gh.roadpulse.core.VehicleType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -51,7 +53,9 @@ class TripServiceTest {
         lm.setProviderEnabled(LocationManager.GPS_PROVIDER, true)
         Settings(app).apply { consented = true; vehicle = VehicleType.MOTORBIKE }
         Status.trip.value = TripState()
-        Status.autoStopped.value = false
+        Status.stopReason.value = null
+        Status.vehicleQuestion.value = null
+        Status.activity.value = null
     }
 
     private fun startService(): ServiceController<TripService> =
@@ -144,8 +148,42 @@ class TripServiceTest {
             if (!Status.trip.value.recording) return@repeat
         }
         assertFalse(Status.trip.value.recording)
-        assertTrue(Status.autoStopped.value)
+        assertEquals(StopReason.PARKED, Status.stopReason.value)
         assertTrue(shadowOf(c.get()).isStoppedBySelf)
+    }
+
+    @Test
+    fun `a trip ends by itself when the driver walks off with sharing on`() {
+        val c = startService()
+        val drive = trace.take(150)
+        drive.forEach { gps(it) }
+        // Out of the taxi and walking north at 1.3 m/s; activity recognition says on foot.
+        val p = drive.last()
+        var t = p[0].toLong()
+        for (s in 1..90) {
+            t += 1_000
+            Status.activity.value = SystemClock.elapsedRealtime() to Activity.FOOT
+            gps(doubleArrayOf(t.toDouble(), p[1] + s * 1.3 / 111_195.0, p[2], 1.3, 0.0, 6.0), timeMs = t, speed = 1.3f)
+            if (!Status.trip.value.recording) break
+        }
+        assertFalse(Status.trip.value.recording)
+        assertEquals(StopReason.WALKING, Status.stopReason.value)
+        assertTrue(shadowOf(c.get()).isStoppedBySelf)
+        assertTrue(queuedBatches().last().trip_end)
+    }
+
+    @Test
+    fun `the driver's answer about the vehicle goes into later batches`() {
+        val c = startService()
+        trace.take(200).forEach { gps(it) }
+        c.get().onStartCommand(Intent(app, TripService::class.java).setAction(TripService.ACTION_VEHICLE).putExtra(TripService.EXTRA_VEHICLE, "CAR"), 0, 3)
+        trace.drop(200).forEach { gps(it) }
+        stopService(c)
+        val batches = queuedBatches()
+        // The answer is about the whole trip: everything not yet sent goes out as a car.
+        assertEquals(Vehicle.VEHICLE_CAR, batches.last().vehicle)
+        assertEquals(true, batches.last().vehicle_check?.driver_confirmed)
+        assertEquals(VehicleType.CAR, Settings(app).vehicle)
     }
 
     @Test
