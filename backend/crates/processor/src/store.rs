@@ -7,7 +7,7 @@ use crate::trip::Outputs;
 use anyhow::Result;
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use redis::aio::ConnectionManager;
-use rp_common::{LiveUpdate, SUBJECT_LIVE};
+use rp_common::{LiveUpdate, MIN_LIVE_DRIVERS, SUBJECT_LIVE};
 use sqlx::PgPool;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -18,7 +18,9 @@ pub const LIVE_WINDOW_MS: i64 = 15 * 60 * 1000;
 /// Adds one trip's speed to a section's live window and recomputes the section's live speed.
 ///
 /// Keys: live:s:<id> (zset of "trip:kmh:vehicle:weight" scored by time), live:cur (hash
-/// id -> "kmh,n,ts,moto_kmh,moto_n"), live:ts (zset id -> time), live:geo (section midpoints).
+/// id -> "kmh,n,ts,moto_kmh,moto_n,drivers"), live:ts (zset id -> time), live:geo (section midpoints).
+/// `drivers` is how many different trips (any vehicle) are in the window: the API shows a live
+/// speed only from MIN_LIVE_DRIVERS of them.
 ///
 /// Each trip counts once (its latest reading). The live speed is the median over the trips of
 /// cars, tricycles and trucks, weighted by each phone's reputation, and n is how many there
@@ -26,8 +28,8 @@ pub const LIVE_WINDOW_MS: i64 = 15 * 60 * 1000;
 /// the live speed only where no other vehicle has been. Motorbikes get their own median for
 /// motorbike routing. Phones that haven't earned trust yet count together as one trip until
 /// their weights add up to 1, so a couple of new phones can't confirm a jam by themselves
-/// (n >= 2 is what confirms slow traffic). Returns the live speed, n, and the median and count
-/// of the *other* car-like trips (to see whether this trip went through a jam).
+/// (n >= 2 is what confirms slow traffic). Returns the live speed, n, the median and count
+/// of the *other* car-like trips (to see whether this trip went through a jam), and drivers.
 const LIVE_LUA: &str = r#"
 local now = tonumber(ARGV[1])
 local win = tonumber(ARGV[2])
@@ -77,7 +79,7 @@ for _, trip in ipairs(order) do
   end
 end
 local nmoto, nothers = #moto, #others
-if #all == 0 then return {'0', 0, '0', 0} end
+if #all == 0 then return {'0', 0, '0', 0, 0} end
 local function confirmed(n, w) if w < 0.999 then return math.min(n, 1) end return n end
 local kmh, n, w
 if #car > 0 then kmh, w = wmedian(car); n = confirmed(#car, w) else kmh, w = wmedian(moto); n = confirmed(nmoto, w) end
@@ -85,10 +87,10 @@ local mk, mw = wmedian(moto)
 mk = mk or 0
 nmoto = confirmed(nmoto, mw)
 local om = median(others) or 0
-redis.call('HSET', 'live:cur', ARGV[4], string.format('%.1f,%d,%d,%.1f,%d', kmh, n, math.floor(now / 1000), mk, nmoto))
+redis.call('HSET', 'live:cur', ARGV[4], string.format('%.1f,%d,%d,%.1f,%d,%d', kmh, n, math.floor(now / 1000), mk, nmoto, #all))
 redis.call('ZADD', 'live:ts', now, ARGV[4])
 redis.call('GEOADD', 'live:geo', ARGV[5], ARGV[6], ARGV[4])
-return {string.format('%.1f', kmh), n, string.format('%.1f', om), nothers}
+return {string.format('%.1f', kmh), n, string.format('%.1f', om), nothers, #all}
 "#;
 
 /// Cars crawling slower than this (by other trips' live speeds) count as a jam...
@@ -231,7 +233,7 @@ impl Store {
         let mut updates = Vec::new();
         for o in out.obs.iter().filter(|o| standing.trusted && o.t_ms > now - LIVE_WINDOW_MS) {
             let Some((lon, lat)) = self.index_midpoint(o.section_id) else { continue };
-            let (kmh, n, cars_kmh, cars_n): (String, u32, String, u32) = self
+            let (kmh, n, cars_kmh, cars_n, drivers): (String, u32, String, u32, u32) = self
                 .script
                 .key(format!("live:s:{}", o.section_id))
                 .arg(o.t_ms)
@@ -248,10 +250,16 @@ impl Store {
                 jam.congested += 1;
                 jam.filtering += filtering_through(o.speed_kmh, cars_kmh) as u32;
             }
+            // Only stretches with enough drivers to show are published: an update for a stretch
+            // with one car on it would itself say that someone is driving there.
+            if drivers < MIN_LIVE_DRIVERS {
+                continue;
+            }
             updates.push(LiveUpdate {
                 id: o.section_id,
                 kmh: kmh.parse().unwrap_or(o.speed_kmh),
                 n,
+                drivers,
                 lon: lon as f32,
                 lat: lat as f32,
                 ts: o.t_ms / 1000,

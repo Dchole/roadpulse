@@ -1,5 +1,5 @@
 <script>
-  import { ago, kmh, num, roughLabel } from '../lib/format.js';
+  import { dayAgo, kmh, num, roughLabel } from '../lib/format.js';
   let { data, onclose } = $props();
   let confirmed = $derived(data.status === 'confirmed');
   let bikesOnly = $derived(data.access === 'motorbike');
@@ -37,7 +37,7 @@
     <div><span class="muted small">Motorbikes, tricycles</span><b>{num(data.bike_drivers ?? 0)}</b></div>
     <div><span class="muted small">Trips</span><b>{num(data.trips)}</b></div>
     <div><span class="muted small">Surface feel</span><b>{roughLabel(data.roughness) ?? '—'}</b></div>
-    <div><span class="muted small">Last driven</span><b>{ago(data.last_seen)}</b></div>
+    {#if data.last_driven_day}<div><span class="muted small">Last driven</span><b>{dayAgo(data.last_driven_day)}</b></div>{/if}
   </div>
-  <p class="muted small foot">First seen {ago(data.first_seen)}</p>
+  <p class="muted small foot">First seen {dayAgo(data.first_seen_day)}</p>
 </aside>

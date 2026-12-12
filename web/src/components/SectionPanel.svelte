@@ -1,6 +1,6 @@
 <script>
   import SpeedChart from './SpeedChart.svelte';
-  import { ago, kmh, num, roadClass, roughLabel, trafficLevel } from '../lib/format.js';
+  import { dayAgo, few, kmh, num, roadClass, roughLabel, trafficLevel } from '../lib/format.js';
 
   let { data, live = null, onclose } = $props();
 
@@ -54,7 +54,7 @@
   <div class="grid">
     <div><span class="muted small">Usually now</span><b>{kmh(usualNow)}</b></div>
     <div><span class="muted small">Clear road</span><b>{kmh(ref)}</b></div>
-    <div><span class="muted small">Trips today</span><b>{num(s.trips_24h)}</b></div>
+    <div><span class="muted small">Trips today</span><b>{few(s.trips_24h)}</b></div>
     <div><span class="muted small">Trips 7 days</span><b>{num(s.trips_7d)}</b></div>
     <div><span class="muted small">Condition</span><b class="cap">{s.condition === 'unknown' ? 'Not enough data' : s.condition}</b></div>
     <div><span class="muted small">Surface feel</span><b>{roughLabel(s.roughness) ?? '—'}</b></div>
@@ -69,5 +69,5 @@
     <p class="muted small">Not enough trips on this weekday yet.</p>
   {/if}
 
-  <p class="muted small foot">Last driven {ago(s.last_seen)} · {num(s.trips_30d)} trips in 30 days</p>
+  <p class="muted small foot">{#if s.last_driven_day}Last driven {dayAgo(s.last_driven_day)} · {/if}{num(s.trips_30d)} trips in 30 days</p>
 </aside>

@@ -1,7 +1,7 @@
 <script>
   // A whole street found by search: what drivers measured along all of it.
   import SpeedChart from './SpeedChart.svelte';
-  import { ago, distance, kmh, num, roadClass, roughLabel, trafficLevel } from '../lib/format.js';
+  import { dayAgo, distance, few, kmh, num, roadClass, roughLabel, trafficLevel } from '../lib/format.js';
 
   let { data, onclose, ondirections } = $props();
 
@@ -47,7 +47,7 @@
     <div class="grid">
       <div><span class="muted small">Usually now</span><b>{kmh(usualNow)}</b></div>
       <div><span class="muted small">Clear road</span><b>{kmh(s.ref_kmh)}</b></div>
-      <div><span class="muted small">Trips today</span><b>{num(s.trips_24h)}</b></div>
+      <div><span class="muted small">Trips today</span><b>{few(s.trips_24h)}</b></div>
       <div><span class="muted small">Trips 7 days</span><b>{num(s.trips_7d)}</b></div>
       <div><span class="muted small">Surface feel</span><b>{roughLabel(s.roughness) ?? '—'}</b></div>
       <div><span class="muted small">Measured</span><b>{s.sections_with_data} of {s.sections} parts</b></div>
@@ -73,7 +73,7 @@
     {:else}
       <p class="muted small">Not enough trips on this weekday yet.</p>
     {/if}
-    <p class="muted small foot">Last driven {ago(s.last_seen)} · busiest part: {num(s.trips_30d)} trips in 30 days</p>
+    <p class="muted small foot">{#if s.last_driven_day}Last driven {dayAgo(s.last_driven_day)} · {/if}Busiest part: {num(s.trips_30d)} trips in 30 days</p>
   {:else}
     <p class="note">No one has shared a trip on this street yet. It will fill in as drivers use it.</p>
   {/if}

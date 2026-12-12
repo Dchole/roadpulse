@@ -31,7 +31,7 @@ use axum::{
 };
 use futures::{SinkExt, StreamExt};
 use redis::aio::ConnectionManager;
-use rp_common::{env_or, LiveUpdate, SUBJECT_LIVE};
+use rp_common::{env_or, LiveUpdate, BUSY_TRIPS_7D, MIN_LIVE_DRIVERS, MIN_PUBLIC_TRIPS, SUBJECT_LIVE};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -123,13 +123,36 @@ struct LiveKmh {
     n: u32,
 }
 
-/// "kmh,n,ts" from older processors, "kmh,n,ts,moto_kmh,moto_n" now.
+/// "kmh,n,ts,moto_kmh,moto_n,drivers" from the processor. Quiet-road protection: a stretch
+/// with fewer than MIN_LIVE_DRIVERS different drivers on it right now has no public live
+/// reading, so nobody can use the map to see when one person drives past. Readings from
+/// older processors carry no driver count and are hidden too; they expire within minutes.
 fn parse_live(s: &str) -> Option<Live> {
     let mut p = s.split(',');
     let (kmh, n, ts) = (p.next()?.parse().ok()?, p.next()?.parse().ok()?, p.next()?.parse().ok()?);
     let moto_kmh: Option<f64> = p.next().and_then(|v| v.parse().ok());
     let moto_n: u32 = p.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let drivers: u32 = p.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+    if drivers < MIN_LIVE_DRIVERS {
+        return None;
+    }
     Some(Live { kmh, n, ts, moto_kmh: moto_kmh.filter(|_| moto_n > 0), moto_n })
+}
+
+/// A trip count as the public sees it: hidden (None) below MIN_PUBLIC_TRIPS, so a count
+/// ticking from 0 to 1 can't tell anyone that a particular person just drove by.
+fn public_count(n: Option<i32>) -> Option<i32> {
+    n.filter(|&n| n >= MIN_PUBLIC_TRIPS)
+}
+
+/// The day a road was last driven, given only on busy roads (BUSY_TRIPS_7D trips in the
+/// past week), never the time. On a quiet road "last driven 3 minutes ago" points at a person.
+fn last_driven_day(last_seen: Option<chrono::DateTime<chrono::Utc>>, trips_7d: Option<i32>) -> Option<String> {
+    if trips_7d.unwrap_or(0) < BUSY_TRIPS_7D {
+        return None;
+    }
+    // Ghana keeps UTC all year, so the UTC date is the local date.
+    last_seen.map(|t| t.date_naive().to_string())
 }
 
 async fn stats(State(st): St) -> ApiResult<Json<Value>> {
@@ -149,7 +172,9 @@ async fn stats(State(st): St) -> ApiResult<Json<Value>> {
     .fetch_one(&st.pool)
     .await?;
     let mut con = st.valkey.clone();
-    let live_sections: i64 = redis::cmd("HLEN").arg("live:cur").query_async(&mut con).await.unwrap_or(0);
+    // Only stretches whose live reading is public (enough drivers on them).
+    let vals: Vec<String> = redis::cmd("HVALS").arg("live:cur").query_async(&mut con).await.unwrap_or_default();
+    let live_sections = vals.iter().filter(|v| parse_live(v).is_some()).count() as i64;
     Ok(Json(json!({
         "sections_with_data_30d": row.get::<i64, _>("sections_30d"),
         "km_covered_30d": row.get::<f64, _>("km_covered_30d").round(),
@@ -184,12 +209,14 @@ async fn section(State(st): St, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
         return Err(ApiError(StatusCode::NOT_FOUND, "section not found".into()));
     };
 
-    // Speed profile through the day, for today's weekday.
+    // Speed profile through the day, for today's weekday. Hours with fewer than
+    // MIN_PUBLIC_TRIPS trips are left out: "one trip most Tuesdays at 7" is a person's habit.
     let profile: Vec<Value> = sqlx::query(
         "SELECT hour, avg_kmh, trips FROM section_profile
-         WHERE section_id = $1 AND dow = extract(dow FROM now() AT TIME ZONE 'UTC') ORDER BY hour",
+         WHERE section_id = $1 AND dow = extract(dow FROM now() AT TIME ZONE 'UTC') AND trips >= $2 ORDER BY hour",
     )
     .bind(id)
+    .bind(MIN_PUBLIC_TRIPS)
     .fetch_all(&st.pool)
     .await?
     .iter()
@@ -201,9 +228,10 @@ async fn section(State(st): St, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
         "SELECT date_trunc('hour', time) AS bucket, avg(speed_kmh)::real AS avg_kmh, count(*)::int AS trips
          FROM section_obs
          WHERE section_id = $1 AND time > now() - INTERVAL '24 hours' AND trusted
-         GROUP BY 1 ORDER BY 1",
+         GROUP BY 1 HAVING count(*) >= $2 ORDER BY 1",
     )
     .bind(id)
+    .bind(MIN_PUBLIC_TRIPS as i64)
     .fetch_all(&st.pool)
     .await?
     .iter()
@@ -230,7 +258,8 @@ async fn section(State(st): St, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
         "expected_kmh": r.get::<f32, _>("expected_kmh"),
         "geometry": r.get::<Value, _>("geometry"),
         "stats": {
-            "trips_24h": r.get::<Option<i32>, _>("trips_24h").unwrap_or(0),
+            // null = fewer than MIN_PUBLIC_TRIPS
+            "trips_24h": public_count(r.get::<Option<i32>, _>("trips_24h")),
             "trips_7d": r.get::<Option<i32>, _>("trips_7d").unwrap_or(0),
             "trips_30d": r.get::<Option<i32>, _>("trips_30d").unwrap_or(0),
             "typical_kmh": r1o(r.get::<Option<f32>, _>("typical_kmh")),
@@ -239,7 +268,7 @@ async fn section(State(st): St, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
             "roughness": r1o(r.get::<Option<f32>, _>("roughness")),
             "condition": r.get::<Option<String>, _>("condition").unwrap_or_else(|| "unknown".into()),
             "slow_cause": r.get::<Option<String>, _>("slow_cause"),
-            "last_seen": r.get::<Option<chrono::DateTime<chrono::Utc>>, _>("last_seen").map(|t| t.to_rfc3339()),
+            "last_driven_day": last_driven_day(r.get("last_seen"), r.get("trips_7d")),
         },
         "live": live.as_deref().and_then(parse_live),
         "profile_today": profile,
@@ -268,8 +297,8 @@ async fn discovered(State(st): St, Path(id): Path<i64>) -> ApiResult<Json<Value>
         "avg_kmh": r1o(r.get::<Option<f32>, _>("avg_kmh")),
         "roughness": r1o(r.get::<Option<f32>, _>("roughness")),
         "length_m": r.get::<f32, _>("length_m").round(),
-        "first_seen": r.get::<chrono::DateTime<chrono::Utc>, _>("first_seen").to_rfc3339(),
-        "last_seen": r.get::<chrono::DateTime<chrono::Utc>, _>("last_seen").to_rfc3339(),
+        "first_seen_day": r.get::<chrono::DateTime<chrono::Utc>, _>("first_seen").date_naive().to_string(),
+        "last_driven_day": discovered_last_day(&r),
         // "motorbike": so far only motorbikes and tricycles used it; not offered to cars.
         "access": r.get::<String, _>("access"),
         "car_drivers": r.get::<i32, _>("car_contributors"),
@@ -277,6 +306,12 @@ async fn discovered(State(st): St, Path(id): Path<i64>) -> ApiResult<Json<Value>
         "routable": r.get::<bool, _>("routable"),
         "geometry": r.get::<Value, _>("geometry"),
     })))
+}
+
+/// Day-level only, and only once a new road has had BUSY_TRIPS_7D trips in all.
+fn discovered_last_day(r: &sqlx::postgres::PgRow) -> Option<String> {
+    let trips = r.get::<i32, _>("trips");
+    (trips >= BUSY_TRIPS_7D).then(|| r.get::<chrono::DateTime<chrono::Utc>, _>("last_seen").date_naive().to_string())
 }
 
 /// Live speeds for every section in a viewport: GEOSEARCH on midpoints + one HMGET.
@@ -352,6 +387,7 @@ async fn live_socket(st: Arc<AppState>, socket: WebSocket) {
                 };
                 let Some(b) = bbox else { continue };
                 let inside: Vec<Value> = batch.iter()
+                    .filter(|u| u.drivers >= MIN_LIVE_DRIVERS)
                     .filter(|u| (u.lon as f64) >= b[0] && (u.lon as f64) <= b[2] && (u.lat as f64) >= b[1] && (u.lat as f64) <= b[3])
                     .map(|u| json!({ "id": u.id, "kmh": r1(u.kmh), "n": u.n, "ts": u.ts }))
                     .collect();
@@ -412,7 +448,7 @@ async fn partner_roads(State(st): St, Query(q): Query<BboxQuery>) -> ApiResult<J
                     "condition": r.get::<String, _>("condition"),
                     "slow_cause": r.get::<Option<String>, _>("slow_cause"),
                     "roughness": r1o(r.get::<Option<f32>, _>("roughness")),
-                    "last_seen": r.get::<Option<chrono::DateTime<chrono::Utc>>, _>("last_seen").map(|t| t.to_rfc3339()),
+                    "last_driven_day": last_driven_day(r.get("last_seen"), Some(r.get("trips_7d"))),
                     "live": live,
                 }
             })
@@ -445,8 +481,8 @@ async fn partner_discovered(State(st): St, Query(q): Query<BboxQuery>) -> ApiRes
                     "avg_kmh": r1o(r.get::<Option<f32>, _>("avg_kmh")),
                     "roughness": r1o(r.get::<Option<f32>, _>("roughness")),
                     "length_m": r.get::<f32, _>("length_m").round(),
-                    "first_seen": r.get::<chrono::DateTime<chrono::Utc>, _>("first_seen").to_rfc3339(),
-                    "last_seen": r.get::<chrono::DateTime<chrono::Utc>, _>("last_seen").to_rfc3339(),
+                    "first_seen_day": r.get::<chrono::DateTime<chrono::Utc>, _>("first_seen").date_naive().to_string(),
+                    "last_driven_day": discovered_last_day(r),
                 }
             })
         })
@@ -603,4 +639,38 @@ async fn main() -> Result<()> {
     info!(%bind, "api listening");
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    #[test]
+    fn live_hidden_until_three_drivers() {
+        assert!(parse_live("42.0,2,1700000000,0.0,0,2").is_none());
+        assert!(parse_live("42.0,1,1700000000,0.0,0,1").is_none());
+        let l = parse_live("42.0,3,1700000000,30.5,1,3").unwrap();
+        assert_eq!((l.kmh, l.n, l.ts, l.moto_kmh, l.moto_n), (42.0, 3, 1700000000, Some(30.5), 1));
+        // Older processors wrote no driver count: hidden.
+        assert!(parse_live("42.0,5,1700000000,0.0,0").is_none());
+        assert!(parse_live("42.0,5,1700000000").is_none());
+    }
+
+    #[test]
+    fn small_counts_hidden() {
+        assert_eq!(public_count(None), None);
+        assert_eq!(public_count(Some(0)), None);
+        assert_eq!(public_count(Some(2)), None);
+        assert_eq!(public_count(Some(3)), Some(3));
+    }
+
+    #[test]
+    fn last_driven_only_a_day_and_only_on_busy_roads() {
+        let t = Some(chrono::Utc.with_ymd_and_hms(2026, 3, 4, 17, 45, 0).unwrap());
+        assert_eq!(last_driven_day(t, Some(BUSY_TRIPS_7D - 1)), None);
+        assert_eq!(last_driven_day(t, None), None);
+        assert_eq!(last_driven_day(t, Some(BUSY_TRIPS_7D)).as_deref(), Some("2026-03-04"));
+        assert_eq!(last_driven_day(None, Some(100)), None);
+    }
 }

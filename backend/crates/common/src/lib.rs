@@ -66,6 +66,18 @@ pub fn expected_kmh(highway: &str) -> f32 {
     }
 }
 
+/// Live traffic is shown for a road stretch only once at least this many different drivers have
+/// been on it in the live window. One or two cars passing a quiet road would otherwise show, to
+/// anyone watching the map, that someone is driving there right now. Their readings still count
+/// towards the road's usual speeds; they just aren't shown live.
+pub const MIN_LIVE_DRIVERS: u32 = 3;
+/// Today's trip count, and the hours of the speed-by-hour charts, are not shown publicly below
+/// this many trips, for the same reason.
+pub const MIN_PUBLIC_TRIPS: i32 = 3;
+/// A road counts as busy enough to say on which day it was last driven from this many trips in
+/// the past week. Quieter roads don't say when they were last driven.
+pub const BUSY_TRIPS_7D: i32 = 10;
+
 /// Live speed update for one road section, published by the processor.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LiveUpdate {
@@ -73,8 +85,11 @@ pub struct LiveUpdate {
     pub id: i64,
     /// live average speed, km/h (one decimal)
     pub kmh: f32,
-    /// number of distinct trips in the live window
+    /// number of distinct trips behind `kmh`, counting not-yet-trusted phones as one
     pub n: u32,
+    /// different drivers (trips, any vehicle) on the stretch in the live window
+    #[serde(default)]
+    pub drivers: u32,
     /// section midpoint, for viewport filtering
     pub lon: f32,
     pub lat: f32,

@@ -1,14 +1,16 @@
 export const kmh = (v) => (v == null ? '—' : `${Math.round(v)} km/h`);
 export const num = (v) => (v == null ? '—' : Math.round(v).toLocaleString('en-GB'));
 
-export function ago(iso) {
-  if (!iso) return 'never';
-  const t = typeof iso === 'number' ? iso * 1000 : Date.parse(iso);
-  const s = Math.max(0, (Date.now() - t) / 1000);
-  if (s < 90) return 'just now';
-  if (s < 3600) return `${Math.round(s / 60)} min ago`;
-  if (s < 86400 * 2) return `${Math.round(s / 3600)} h ago`;
-  return `${Math.round(s / 86400)} days ago`;
+/** A trip count the API hid because it is below 3 (quiet-road protection). */
+export const few = (v) => (v == null ? 'Under 3' : num(v));
+
+/** "today", "yesterday", "5 days ago" from a "YYYY-MM-DD" day (Ghana time is UTC). */
+export function dayAgo(day) {
+  if (!day) return null;
+  const days = Math.round((Date.parse(new Date().toISOString().slice(0, 10)) - Date.parse(day)) / 86400000);
+  if (days <= 0) return 'today';
+  if (days === 1) return 'yesterday';
+  return `${days} days ago`;
 }
 
 const CLASS = {

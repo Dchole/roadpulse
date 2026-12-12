@@ -1,6 +1,6 @@
 //! Search (streets, towns, places) and street details.
 
-use crate::{parse_live, r1, r1o, ApiError, ApiResult, St};
+use crate::{last_driven_day, parse_live, public_count, r1, r1o, ApiError, ApiResult, St};
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
@@ -115,9 +115,10 @@ pub async fn street(State(st): St, Path(id): Path<i32>) -> ApiResult<Json<Value>
         "SELECT p.hour, (sum(p.avg_kmh * p.trips) / sum(p.trips))::real AS avg_kmh, sum(p.trips)::int AS trips
          FROM section_profile p
          WHERE p.section_id = ANY($1) AND p.dow = extract(dow FROM now() AT TIME ZONE 'UTC')
-         GROUP BY p.hour ORDER BY p.hour",
+         GROUP BY p.hour HAVING sum(p.trips) >= $2 ORDER BY p.hour",
     )
     .bind(&ids)
+    .bind(rp_common::MIN_PUBLIC_TRIPS as i64)
     .fetch_all(&st.pool)
     .await?
     .iter()
@@ -165,7 +166,8 @@ pub async fn street(State(st): St, Path(id): Path<i32>) -> ApiResult<Json<Value>
             "sections_with_data": a.get::<i32, _>("with_data"),
             "typical_kmh": r1o(a.get::<Option<f32>, _>("typical_kmh")),
             "ref_kmh": r1o(a.get::<Option<f32>, _>("ref_kmh")),
-            "trips_24h": a.get::<Option<i32>, _>("trips_24h").unwrap_or(0),
+            // null = fewer than MIN_PUBLIC_TRIPS on its busiest stretch
+            "trips_24h": public_count(a.get::<Option<i32>, _>("trips_24h")),
             "trips_7d": a.get::<Option<i32>, _>("trips_7d").unwrap_or(0),
             "trips_30d": a.get::<Option<i32>, _>("trips_30d").unwrap_or(0),
             "condition_m": {
@@ -174,7 +176,7 @@ pub async fn street(State(st): St, Path(id): Path<i32>) -> ApiResult<Json<Value>
                 "poor": a.get::<Option<f32>, _>("poor_m").unwrap_or(0.0).round(),
             },
             "roughness": r1o(a.get::<Option<f32>, _>("roughness")),
-            "last_seen": a.get::<Option<chrono::DateTime<chrono::Utc>>, _>("last_seen").map(|t| t.to_rfc3339()),
+            "last_driven_day": last_driven_day(a.get("last_seen"), a.get("trips_7d")),
         },
         "live": live,
         "profile_today": profile,
