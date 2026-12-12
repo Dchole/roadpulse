@@ -31,7 +31,7 @@ use axum::{
 };
 use futures::{SinkExt, StreamExt};
 use redis::aio::ConnectionManager;
-use rp_common::{env_or, LiveUpdate, BUSY_TRIPS_7D, MIN_LIVE_DRIVERS, MIN_PUBLIC_TRIPS, SUBJECT_LIVE};
+use rp_common::{env_or, LiveUpdate, BUSY_DRIVERS_7D, MIN_LIVE_DRIVERS, MIN_PUBLIC_TRIPS, SUBJECT_LIVE};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -145,10 +145,10 @@ fn public_count(n: Option<i32>) -> Option<i32> {
     n.filter(|&n| n >= MIN_PUBLIC_TRIPS)
 }
 
-/// The day a road was last driven, given only on busy roads (BUSY_TRIPS_7D trips in the
-/// past week), never the time. On a quiet road "last driven 3 minutes ago" points at a person.
-fn last_driven_day(last_seen: Option<chrono::DateTime<chrono::Utc>>, trips_7d: Option<i32>) -> Option<String> {
-    if trips_7d.unwrap_or(0) < BUSY_TRIPS_7D {
+/// The day a road was last driven, given only on busy roads (BUSY_DRIVERS_7D different drivers
+/// in the past week), never the time. On a quiet road "last driven 3 minutes ago" points at a person.
+fn last_driven_day(last_seen: Option<chrono::DateTime<chrono::Utc>>, busy: bool) -> Option<String> {
+    if !busy {
         return None;
     }
     // Ghana keeps UTC all year, so the UTC date is the local date.
@@ -158,8 +158,8 @@ fn last_driven_day(last_seen: Option<chrono::DateTime<chrono::Utc>>, trips_7d: O
 async fn stats(State(st): St) -> ApiResult<Json<Value>> {
     let row = sqlx::query(
         "SELECT
-            (SELECT count(*) FROM section_stats WHERE trips_30d > 0)                         AS sections_30d,
-            (SELECT coalesce(sum(r.length_m), 0) / 1000 FROM section_stats s JOIN road_sections r ON r.id = s.section_id
+            (SELECT count(*) FROM section_public WHERE trips_30d > 0)                        AS sections_30d,
+            (SELECT coalesce(sum(r.length_m), 0) / 1000 FROM section_public s JOIN road_sections r ON r.id = s.section_id
               WHERE s.trips_30d > 0)                                                          AS km_covered_30d,
             (SELECT coalesce(sum(length_m), 0) / 1000 FROM road_sections)                     AS km_network,
             (SELECT count(*) FROM discovered_roads WHERE status = 'confirmed')                AS discovered_confirmed,
@@ -198,8 +198,8 @@ async fn section(State(st): St, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
         "SELECT r.id, r.way_id, r.highway, r.name, r.surface, r.oneway, r.length_m, r.expected_kmh,
                 ST_AsGeoJSON(r.geom)::json AS geometry,
                 s.trips_24h, s.trips_7d, s.trips_30d, s.typical_kmh, s.freeflow_kmh, s.offpeak_kmh,
-                s.roughness, s.condition, s.slow_cause, s.last_seen
-         FROM road_sections r LEFT JOIN section_stats s ON s.section_id = r.id
+                s.roughness, s.condition, s.slow_cause, s.last_seen, coalesce(s.busy, false) AS busy
+         FROM road_sections r LEFT JOIN section_public s ON s.section_id = r.id
          WHERE r.id = $1",
     )
     .bind(id)
@@ -212,7 +212,7 @@ async fn section(State(st): St, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
     // Speed profile through the day, for today's weekday. Hours with fewer than
     // MIN_PUBLIC_TRIPS trips are left out: "one trip most Tuesdays at 7" is a person's habit.
     let profile: Vec<Value> = sqlx::query(
-        "SELECT hour, avg_kmh, trips FROM section_profile
+        "SELECT hour, avg_kmh, trips FROM section_profile_public
          WHERE section_id = $1 AND dow = extract(dow FROM now() AT TIME ZONE 'UTC') AND trips >= $2 ORDER BY hour",
     )
     .bind(id)
@@ -223,8 +223,9 @@ async fn section(State(st): St, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
     .map(|p| json!({ "hour": p.get::<i16, _>("hour"), "avg_kmh": r1(p.get::<f32, _>("avg_kmh")), "trips": p.get::<i32, _>("trips") }))
     .collect();
 
-    // Last 24 hours, hour by hour.
-    let recent: Vec<Value> = sqlx::query(
+    // Last 24 hours, hour by hour, straight from the readings: busy roads only.
+    let busy: bool = r.get("busy");
+    let recent: Vec<Value> = if !busy { Vec::new() } else { sqlx::query(
         "SELECT date_trunc('hour', time) AS bucket, avg(speed_kmh)::real AS avg_kmh, count(*)::int AS trips
          FROM section_obs
          WHERE section_id = $1 AND time > now() - INTERVAL '24 hours' AND trusted
@@ -242,7 +243,7 @@ async fn section(State(st): St, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
             "trips": p.get::<i32, _>("trips"),
         })
     })
-    .collect();
+    .collect() };
 
     let mut con = st.valkey.clone();
     let live: Option<String> = redis::cmd("HGET").arg("live:cur").arg(id).query_async(&mut con).await.unwrap_or(None);
@@ -268,7 +269,9 @@ async fn section(State(st): St, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
             "roughness": r1o(r.get::<Option<f32>, _>("roughness")),
             "condition": r.get::<Option<String>, _>("condition").unwrap_or_else(|| "unknown".into()),
             "slow_cause": r.get::<Option<String>, _>("slow_cause"),
-            "last_driven_day": last_driven_day(r.get("last_seen"), r.get("trips_7d")),
+            "last_driven_day": last_driven_day(r.get("last_seen"), busy),
+            // Quiet roads' figures are updated once a day, busy roads' every minute.
+            "updated_daily": !busy,
         },
         "live": live.as_deref().and_then(parse_live),
         "profile_today": profile,
@@ -281,7 +284,7 @@ async fn discovered(State(st): St, Path(id): Path<i64>) -> ApiResult<Json<Value>
         "SELECT id, status, contributors, trips, avg_kmh, roughness, length_m, first_seen, last_seen,
                 access, car_contributors, small_contributors, promoted_at IS NOT NULL AS routable,
                 ST_AsGeoJSON(geom)::json AS geometry
-         FROM discovered_roads WHERE id = $1",
+         FROM discovered_roads WHERE id = $1 AND status = 'confirmed'",
     )
     .bind(id)
     .fetch_optional(&st.pool)
@@ -308,10 +311,10 @@ async fn discovered(State(st): St, Path(id): Path<i64>) -> ApiResult<Json<Value>
     })))
 }
 
-/// Day-level only, and only once a new road has had BUSY_TRIPS_7D trips in all.
+/// Day-level only, and only once BUSY_DRIVERS_7D different drivers have used the new road.
 fn discovered_last_day(r: &sqlx::postgres::PgRow) -> Option<String> {
-    let trips = r.get::<i32, _>("trips");
-    (trips >= BUSY_TRIPS_7D).then(|| r.get::<chrono::DateTime<chrono::Utc>, _>("last_seen").date_naive().to_string())
+    let drivers = r.get::<i32, _>("contributors") as i64;
+    (drivers >= BUSY_DRIVERS_7D).then(|| r.get::<chrono::DateTime<chrono::Utc>, _>("last_seen").date_naive().to_string())
 }
 
 /// Live speeds for every section in a viewport: GEOSEARCH on midpoints + one HMGET.
@@ -415,8 +418,8 @@ async fn partner_roads(State(st): St, Query(q): Query<BboxQuery>) -> ApiResult<J
     let b = parse_bbox(&q.bbox)?;
     let rows = sqlx::query(
         "SELECT r.id, r.name, r.highway, r.length_m, r.expected_kmh, ST_AsGeoJSON(r.geom, 6)::json AS geometry,
-                s.trips_7d, s.trips_30d, s.typical_kmh, s.freeflow_kmh, s.condition, s.slow_cause, s.roughness, s.last_seen
-         FROM road_sections r JOIN section_stats s ON s.section_id = r.id
+                s.trips_7d, s.trips_30d, s.typical_kmh, s.freeflow_kmh, s.condition, s.slow_cause, s.roughness, s.last_seen, s.busy
+         FROM road_sections r JOIN section_public s ON s.section_id = r.id
          WHERE r.geom && ST_MakeEnvelope($1, $2, $3, $4, 4326) AND s.trips_30d >= $5
          LIMIT 100000",
     )
@@ -448,7 +451,7 @@ async fn partner_roads(State(st): St, Query(q): Query<BboxQuery>) -> ApiResult<J
                     "condition": r.get::<String, _>("condition"),
                     "slow_cause": r.get::<Option<String>, _>("slow_cause"),
                     "roughness": r1o(r.get::<Option<f32>, _>("roughness")),
-                    "last_driven_day": last_driven_day(r.get("last_seen"), Some(r.get("trips_7d"))),
+                    "last_driven_day": last_driven_day(r.get("last_seen"), r.get("busy")),
                     "live": live,
                 }
             })
@@ -462,7 +465,7 @@ async fn partner_discovered(State(st): St, Query(q): Query<BboxQuery>) -> ApiRes
     let rows = sqlx::query(
         "SELECT id, status, contributors, trips, avg_kmh, roughness, length_m, first_seen, last_seen,
                 ST_AsGeoJSON(geom, 6)::json AS geometry
-         FROM discovered_roads WHERE geom && ST_MakeEnvelope($1, $2, $3, $4, 4326) LIMIT 50000",
+         FROM discovered_roads WHERE geom && ST_MakeEnvelope($1, $2, $3, $4, 4326) AND status = 'confirmed' LIMIT 50000",
     )
     .bind(b[0]).bind(b[1]).bind(b[2]).bind(b[3])
     .fetch_all(&st.pool)
@@ -544,9 +547,13 @@ async fn compare_routes(State(st): St, Json(req): Json<CompareReq>) -> ApiResult
 
         let trips = sqlx::query(
             "WITH t AS (
-                SELECT trip_key, max(vehicle) AS vehicle, count(DISTINCT section_id) AS hit
-                FROM section_obs WHERE section_id = ANY($1) AND time > now() - make_interval(days => $2) AND trusted
-                GROUP BY trip_key)
+                SELECT o.trip_key, max(o.vehicle) AS vehicle, count(DISTINCT o.section_id) AS hit
+                FROM section_obs o
+                -- Quiet roads: only trips from before their last daily update (see section_public).
+                JOIN section_public sp ON sp.section_id = o.section_id
+                WHERE o.section_id = ANY($1) AND o.time > now() - make_interval(days => $2) AND o.trusted
+                  AND (sp.busy OR o.time < sp.updated_at)
+                GROUP BY o.trip_key)
              SELECT vehicle, count(*)::int AS n FROM t WHERE hit >= greatest(1, ceil(0.6 * $3)) GROUP BY vehicle",
         )
         .bind(&middle)
@@ -560,7 +567,10 @@ async fn compare_routes(State(st): St, Json(req): Json<CompareReq>) -> ApiResult
             let v = t.get::<i16, _>("vehicle").clamp(0, 4) as usize;
             let n = t.get::<i32, _>("n");
             total += n;
-            by_vehicle.insert(VEHICLES[v].into(), json!(n));
+            // Fewer than 3 of a kind are left out: "one motorbike" can point at one person.
+            if public_count(Some(n)).is_some() {
+                by_vehicle.insert(VEHICLES[v].into(), json!(n));
+            }
         }
 
         out.push(json!({
@@ -570,7 +580,7 @@ async fn compare_routes(State(st): St, Json(req): Json<CompareReq>) -> ApiResult
             "avg_kmh": ((length_m / eta_s) * 3.6 * 10.0).round() / 10.0,
             "sections": ids.len(),
             "data_coverage": if secs_len > 0.0 { ((data_len / secs_len) * 100.0).round() } else { 0.0 },
-            "trips": { "total": total, "by_vehicle": by_vehicle },
+            "trips": { "total": public_count(Some(total)), "by_vehicle": by_vehicle },
         }));
     }
     Ok(Json(json!({ "hour": hour, "days": days, "vehicle": VEHICLES[req.vehicle.clamp(0, 4) as usize], "routes": out })))
@@ -668,9 +678,8 @@ mod tests {
     #[test]
     fn last_driven_only_a_day_and_only_on_busy_roads() {
         let t = Some(chrono::Utc.with_ymd_and_hms(2026, 3, 4, 17, 45, 0).unwrap());
-        assert_eq!(last_driven_day(t, Some(BUSY_TRIPS_7D - 1)), None);
-        assert_eq!(last_driven_day(t, None), None);
-        assert_eq!(last_driven_day(t, Some(BUSY_TRIPS_7D)).as_deref(), Some("2026-03-04"));
-        assert_eq!(last_driven_day(None, Some(100)), None);
+        assert_eq!(last_driven_day(t, false), None);
+        assert_eq!(last_driven_day(t, true).as_deref(), Some("2026-03-04"));
+        assert_eq!(last_driven_day(None, true), None);
     }
 }

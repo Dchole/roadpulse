@@ -69,5 +69,5 @@
     <p class="muted small">Not enough trips on this weekday yet.</p>
   {/if}
 
-  <p class="muted small foot">{#if s.last_driven_day}Last driven {dayAgo(s.last_driven_day)} · {/if}{num(s.trips_30d)} trips in 30 days</p>
+  <p class="muted small foot">{#if s.last_driven_day}Last driven {dayAgo(s.last_driven_day)} · {/if}{num(s.trips_30d)} trips in 30 days{#if s.updated_daily} · quiet road, figures updated daily{/if}</p>
 </aside>

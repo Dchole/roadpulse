@@ -1,8 +1,8 @@
 export const kmh = (v) => (v == null ? '—' : `${Math.round(v)} km/h`);
 export const num = (v) => (v == null ? '—' : Math.round(v).toLocaleString('en-GB'));
 
-/** A trip count the API hid because it is below 3 (quiet-road protection). */
-export const few = (v) => (v == null ? 'Under 3' : num(v));
+/** A trip count the API hid: under 3, or a quiet road (quiet-road protection). */
+export const few = (v) => (v == null ? 'Few' : num(v));
 
 /** "today", "yesterday", "5 days ago" from a "YYYY-MM-DD" day (Ghana time is UTC). */
 export function dayAgo(day) {

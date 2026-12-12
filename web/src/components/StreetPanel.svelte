@@ -73,7 +73,7 @@
     {:else}
       <p class="muted small">Not enough trips on this weekday yet.</p>
     {/if}
-    <p class="muted small foot">{#if s.last_driven_day}Last driven {dayAgo(s.last_driven_day)} · {/if}Busiest part: {num(s.trips_30d)} trips in 30 days</p>
+    <p class="muted small foot">{#if s.last_driven_day}Last driven {dayAgo(s.last_driven_day)} · {/if}Busiest part: {num(s.trips_30d)} trips in 30 days{#if s.updated_daily} · quiet parts updated daily{/if}</p>
   {:else}
     <p class="note">No one has shared a trip on this street yet. It will fill in as drivers use it.</p>
   {/if}

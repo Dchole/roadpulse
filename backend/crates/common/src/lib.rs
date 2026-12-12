@@ -74,9 +74,18 @@ pub const MIN_LIVE_DRIVERS: u32 = 3;
 /// Today's trip count, and the hours of the speed-by-hour charts, are not shown publicly below
 /// this many trips, for the same reason.
 pub const MIN_PUBLIC_TRIPS: i32 = 3;
-/// A road counts as busy enough to say on which day it was last driven from this many trips in
-/// the past week. Quieter roads don't say when they were last driven.
-pub const BUSY_TRIPS_7D: i32 = 10;
+/// A road is busy from this many different drivers in the past week. What the public sees of a
+/// busy road updates every minute and says on which day it was last driven; quieter roads update
+/// once a day and don't say when they were last driven (one person commuting twice a day makes
+/// plenty of trips, so this counts drivers, not trips).
+pub const BUSY_DRIVERS_7D: i64 = 5;
+
+/// Valkey HyperLogLog of the different phones on a road section on one day ("YYYY-MM-DD").
+/// It holds a count, not a list of phones, and expires after DRIVERS_KEY_DAYS.
+pub fn drivers_key(day: &str, section_id: i64) -> String {
+    format!("drv:{day}:{section_id}")
+}
+pub const DRIVERS_KEY_DAYS: i64 = 8;
 
 /// Live speed update for one road section, published by the processor.
 #[derive(Debug, Clone, Serialize, Deserialize)]

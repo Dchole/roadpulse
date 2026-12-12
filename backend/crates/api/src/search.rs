@@ -103,8 +103,8 @@ pub async fn street(State(st): St, Path(id): Path<i32>) -> ApiResult<Json<Value>
                 sum(r.length_m) FILTER (WHERE t.condition = 'fair')::real AS fair_m,
                 sum(r.length_m) FILTER (WHERE t.condition = 'poor')::real AS poor_m,
                 (sum(t.roughness * r.length_m) / nullif(sum(r.length_m) FILTER (WHERE t.roughness IS NOT NULL), 0))::real AS roughness,
-                max(t.last_seen) AS last_seen
-         FROM road_sections r LEFT JOIN section_stats t ON t.section_id = r.id
+                max(t.last_seen) FILTER (WHERE t.busy) AS last_seen, coalesce(bool_and(t.busy), false) AS all_busy
+         FROM road_sections r LEFT JOIN section_public t ON t.section_id = r.id
          WHERE r.id = ANY($1)",
     )
     .bind(&ids)
@@ -113,7 +113,7 @@ pub async fn street(State(st): St, Path(id): Path<i32>) -> ApiResult<Json<Value>
 
     let profile: Vec<Value> = sqlx::query(
         "SELECT p.hour, (sum(p.avg_kmh * p.trips) / sum(p.trips))::real AS avg_kmh, sum(p.trips)::int AS trips
-         FROM section_profile p
+         FROM section_profile_public p
          WHERE p.section_id = ANY($1) AND p.dow = extract(dow FROM now() AT TIME ZONE 'UTC')
          GROUP BY p.hour HAVING sum(p.trips) >= $2 ORDER BY p.hour",
     )
@@ -176,7 +176,9 @@ pub async fn street(State(st): St, Path(id): Path<i32>) -> ApiResult<Json<Value>
                 "poor": a.get::<Option<f32>, _>("poor_m").unwrap_or(0.0).round(),
             },
             "roughness": r1o(a.get::<Option<f32>, _>("roughness")),
-            "last_driven_day": last_driven_day(a.get("last_seen"), a.get("trips_7d")),
+            // Busy parts only (5+ different drivers this week).
+            "last_driven_day": last_driven_day(a.get("last_seen"), true),
+            "updated_daily": !a.get::<bool, _>("all_busy"),
         },
         "live": live,
         "profile_today": profile,

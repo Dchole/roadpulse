@@ -81,7 +81,11 @@ pub async fn route_sections(
          obs AS (
             SELECT o.section_id, o.speed_kmh, extract(hour FROM o.time)::int AS h
             FROM section_obs o JOIN secs ON secs.id = o.section_id
-            WHERE o.time > now() - make_interval(days => $2) AND o.trusted AND ($3 = 0 OR o.vehicle = $3)
+            -- What the public may see: on quiet roads only readings from before their last daily
+            -- update, so a route's times can't show that someone just drove one.
+            JOIN section_public sp ON sp.section_id = o.section_id
+            WHERE o.time > now() - make_interval(days => $2) AND o.trusted
+              AND (sp.busy OR o.time < sp.updated_at) AND ($3 = 0 OR o.vehicle = $3)
          ),
          agg AS (
             SELECT section_id,
@@ -95,7 +99,7 @@ pub async fn route_sections(
                 coalesce(CASE WHEN t.trips_30d >= 5 THEN t.freeflow_kmh END, secs.expected_kmh)::float8 AS ref_kmh
          FROM secs
          LEFT JOIN agg ON agg.section_id = secs.id
-         LEFT JOIN section_stats t ON t.section_id = secs.id",
+         LEFT JOIN section_public t ON t.section_id = secs.id",
     )
     .bind(&geojson)
     .bind(days)

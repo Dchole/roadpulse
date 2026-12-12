@@ -7,7 +7,7 @@ use crate::trip::Outputs;
 use anyhow::Result;
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use redis::aio::ConnectionManager;
-use rp_common::{LiveUpdate, MIN_LIVE_DRIVERS, SUBJECT_LIVE};
+use rp_common::{drivers_key, LiveUpdate, DRIVERS_KEY_DAYS, MIN_LIVE_DRIVERS, SUBJECT_LIVE};
 use sqlx::PgPool;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -159,7 +159,9 @@ impl Store {
         }
 
         if !out.obs.is_empty() && standing.trusted {
-            // Make new sections visible on the map right away; full stats follow in the next job run.
+            // Start stats for new sections right away; full stats follow in the next job run. The
+            // public copy (section_public) is made by the jobs: within a minute on busy roads,
+            // at night on quiet ones.
             let mut latest: HashMap<i64, (DateTime<Utc>, f32)> = HashMap::new();
             for o in &out.obs {
                 let e = latest.entry(o.section_id).or_insert((ts(o.t_ms), o.speed_kmh));
@@ -226,6 +228,19 @@ impl Store {
                 .cmd("EXPIRE").arg(&key).arg(3 * 86400).ignore()
                 .query_async(&mut con)
                 .await?;
+        }
+
+        // Different drivers per section per day, so the jobs can tell busy roads from quiet ones.
+        if standing.trusted && !out.obs.is_empty() {
+            let mut keys: Vec<String> = out.obs.iter().map(|o| drivers_key(&ts(o.t_ms).format("%Y-%m-%d").to_string(), o.section_id)).collect();
+            keys.sort_unstable();
+            keys.dedup();
+            let mut pipe = redis::pipe();
+            for k in &keys {
+                pipe.cmd("PFADD").arg(k).arg(device_key).ignore();
+                pipe.cmd("EXPIRE").arg(k).arg(DRIVERS_KEY_DAYS * 86400).ignore();
+            }
+            let _: () = pipe.query_async(&mut con).await?;
         }
 
         // Live state, only for recent data (not backfills).
